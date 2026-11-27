@@ -1,0 +1,2282 @@
+diff --git a/src/android/CMakeLists.txt b/src/android/CMakeLists.txt
+index 8a383c9..22d9f41 100644
+--- a/src/android/CMakeLists.txt
++++ b/src/android/CMakeLists.txt
+@@ -43,7 +43,7 @@ if(NOT EXISTS "${SNX_JAVA_HOME}/include/jni.h")
+                         "SNX_JAVA_HOME to one, or SNX_BUILD_ANDROID=OFF")
+ endif()
+ 
+-add_library(snx_android_program STATIC runtime/main.c runtime/jvm.c runtime/app.c runtime/fds.c runtime/install.c runtime/audio.c res/axml.c
++add_library(snx_android_program STATIC runtime/main.c runtime/jvm.c runtime/app.c runtime/fds.c runtime/install.c runtime/audio.c runtime/mediacodec_jni.c res/axml.c
+                                        res/xml_jni.c res/arsc.c
+                                        res/asset_jni.c db/sqlite_jni.c hwui/text.c hwui/image.c hwui/path.c
+                                        hwui/render.c "${volk_SOURCE_DIR}/volk.c")
+diff --git a/src/android/bridge/gles2.c b/src/android/bridge/gles2.c
+index 0dfc2df..a220252 100644
+--- a/src/android/bridge/gles2.c
++++ b/src/android/bridge/gles2.c
+@@ -304,9 +304,9 @@ static int state(Gles2Context* gl, unsigned pname, double* v) {
+     case 0x8b4b: v[0] = 60; return 1;   /* GL_MAX_VARYING_COMPONENTS */
+     case 0x9122: v[0] = 64; return 1;   /* GL_MAX_VERTEX_OUTPUT_COMPONENTS */
+     case 0x9125: v[0] = 60; return 1;   /* GL_MAX_FRAGMENT_INPUT_COMPONENTS */
+-    case 0x8b4d: v[0] = G2_UNITS; return 1;
++    case 0x8b4d:
+     case 0x8b4c:
+-    case 0x8872: v[0] = 16; return 1;
++    case 0x8872: v[0] = G2_UNITS; return 1;
+     case 0x846e: v[0] = 1, v[1] = V.features.wideLines ? l->lineWidthRange[1] : 1; return 2;
+     case 0x846d: v[0] = 1, v[1] = V.features.largePoints ? l->pointSizeRange[1] : 1; return 2;
+     case 0x0d50: v[0] = l->subPixelPrecisionBits; return 1;
+@@ -367,7 +367,7 @@ static int state(Gles2Context* gl, unsigned pname, double* v) {
+     case 0x91bd:
+     case 0x90cf: v[0] = G2_IMAGE_UNITS; return 1;
+     case 0x91bb: v[0] = 12; return 1;
+-    case 0x91bc: v[0] = 16; return 1;
++    case 0x91bc: v[0] = G2_UNITS; return 1;
+     case 0x8263: v[0] = 1024; return 1;
+     case 0x8264: /* GL_MAX_COMPUTE_ATOMIC_COUNTER_BUFFERS and the other atomic counters: none */
+     case 0x8265:
+diff --git a/src/android/bridge/gles2_program.c b/src/android/bridge/gles2_program.c
+index 6b21250..a3c947b 100644
+--- a/src/android/bridge/gles2_program.c
++++ b/src/android/bridge/gles2_program.c
+@@ -197,7 +197,15 @@ static void g_get_attached_shaders(CPU* c, Gles2Context* gl) {
+ static void g_bind_attrib_location(CPU* c, Gles2Context* gl) {
+     snx_gl_bind_attrib_location(gl->ctx, (uint32_t)X(0), (uint32_t)X(1), STR(2));
+ }
+-static void g_link_program(CPU* c, Gles2Context* gl) { snx_gl_link_program(gl->ctx, (uint32_t)X(0)); }
++static void g_link_program(CPU* c, Gles2Context* gl) {
++    uint32_t prog = (uint32_t)X(0);
++    snx_gl_link_program(gl->ctx, prog);
++    const SnxGlProgram* p = snx_gl_program(prog);
++    if (p && !p->linked) {
++        const char* log = snx_gl_program_info_log(gl->ctx, prog);
++        fprintf(stderr, "snx-gles-diag: link FAILED prog=%u: %s\n", (unsigned)prog, log ? log : "(empty)");
++    }
++}
+ static void g_use_program(CPU* c, Gles2Context* gl) { snx_gl_use_program(gl->ctx, (uint32_t)X(0)); }
+ static void g_validate_program(CPU* c, Gles2Context* gl) { snx_gl_validate_program(gl->ctx, (uint32_t)X(0)); }
+ 
+diff --git a/src/android/bridge/hle.h b/src/android/bridge/hle.h
+index 0635fcb..79f8818 100644
+--- a/src/android/bridge/hle.h
++++ b/src/android/bridge/hle.h
+@@ -54,6 +54,8 @@ extern const char hle_gpu_name[];
+ uint64_t hle_android_window(int* width, int* height);
+ /* whether an ANativeWindow is a SurfaceTexture's, which shows nowhere (hle_android.c) */
+ bool hle_android_is_texture_window(uint64_t window);
++/* poll registered ALooper fd callbacks on the calling thread (hle_android.c) */
++void hle_android_looper_poll(void);
+ /* bionic's functions that are guest code (hle_code.c): written into the code window once, after bridge_init */
+ void hle_code_init(void);
+ uint64_t hle_code_symbol(const char* name);
+diff --git a/src/android/bridge/hle_android.c b/src/android/bridge/hle_android.c
+index a0be555..dbb7296 100644
+--- a/src/android/bridge/hle_android.c
++++ b/src/android/bridge/hle_android.c
+@@ -13,6 +13,8 @@
+ #include <fcntl.h>
+ #ifdef _WIN32
+ #include <io.h>
++#else
++#include <poll.h>
+ #endif
+ #include <pthread.h>
+ #include <stdlib.h>
+@@ -130,32 +132,49 @@ static void window_set_geometry(CPU* c, void* data) {
+ /* ---- ALooper: an epoll set (host.h's) for each thread that prepares one. No guest function polls it here, so a callback the
+    guest adds never runs: the sensor queues it carries have no events ---- */
+ 
++typedef struct {
++    int fd;
++    uint32_t events;
++    uint64_t callback;
++    uint64_t data;
++} LooperFd;
++
++#define LOOPER_MAX_FDS 64
++
+ typedef struct {
+     int epoll;
+     _Atomic int32_t refs; /* the thread's own and ALooper_acquire's: the set goes with the last */
++    pthread_mutex_t lock;
++    LooperFd fds[LOOPER_MAX_FDS];
++    int fd_count;
+ } Looper;
+ static _Thread_local Looper* t_looper;
+ 
+ static void looper_put(Looper* l) {
+     if (!l || atomic_fetch_sub_explicit(&l->refs, 1, memory_order_acq_rel) != 1) return;
+     if (l->epoll >= 0) host_close(l->epoll);
++    pthread_mutex_destroy(&l->lock);
+     free(l);
+ }
+ static void looper_end(void* what) {
+     if (t_looper == what) t_looper = NULL;
+     looper_put(what);
+ }
+-static void looper_prepare(CPU* c, void* data) {
+-    (void)data;
++static Looper* looper_ensure(void) {
+     if (!t_looper) {
+         t_looper = calloc(1, sizeof *t_looper);
+         if (t_looper) {
+             t_looper->epoll = host_epoll_create(true);
+             atomic_store_explicit(&t_looper->refs, 1, memory_order_relaxed);
++            pthread_mutex_init(&t_looper->lock, NULL);
+             bridge_thread_keep(looper_end, t_looper);
+         }
+     }
+-    X(0) = (uint64_t)(uintptr_t)t_looper;
++    return t_looper;
++}
++static void looper_prepare(CPU* c, void* data) {
++    (void)data;
++    X(0) = (uint64_t)(uintptr_t)looper_ensure();
+ }
+ static void looper_acquire(CPU* c, void* data) {
+     (void)data;
+@@ -168,19 +187,94 @@ static void looper_release(CPU* c, void* data) {
+ }
+ static void looper_for_thread(CPU* c, void* data) {
+     (void)data;
+-    X(0) = (uint64_t)(uintptr_t)t_looper;
++    X(0) = (uint64_t)(uintptr_t)looper_ensure();
++}
++static void looper_remove_fd_locked(Looper* l, int fd) {
++    for (int i = 0; i < l->fd_count; ++i) {
++        if (l->fds[i].fd == fd) {
++            l->fds[i] = l->fds[--l->fd_count];
++            return;
++        }
++    }
+ }
+ static void looper_add_fd(CPU* c, void* data) {
+     (void)data;
+     Looper* l = PTR(0);
++    if (!l) {
++        X(0) = (uint64_t)-1;
++        return;
++    }
++    int fd = (int)X(1);
++    uint32_t aevents = (uint32_t)X(3);
++    uint64_t cb = X(4);
++    uint64_t udata = X(5);
+     /* ALOOPER_EVENT_INPUT 1 and OUTPUT 2 as EPOLLIN and EPOLLOUT */
+-    uint32_t events = (X(3) & 1 ? 0x1u : 0) | (X(3) & 2 ? 0x4u : 0);
+-    X(0) = l && host_epoll_ctl(l->epoll, 1 /* EPOLL_CTL_ADD */, (int)X(1), events, X(2)) == 0 ? 1 : (uint64_t)-1;
++    uint32_t events = (aevents & 1 ? 0x1u : 0) | (aevents & 2 ? 0x4u : 0);
++    int r = host_epoll_ctl(l->epoll, 1 /* EPOLL_CTL_ADD */, fd, events, X(2));
++    if (r != 0 && errno == EEXIST)
++        r = host_epoll_ctl(l->epoll, 3 /* EPOLL_CTL_MOD */, fd, events, X(2));
++    if (r == 0) {
++        pthread_mutex_lock(&l->lock);
++        looper_remove_fd_locked(l, fd);
++        if (l->fd_count < LOOPER_MAX_FDS) {
++            l->fds[l->fd_count++] = (LooperFd){fd, aevents, cb, udata};
++        }
++        pthread_mutex_unlock(&l->lock);
++        X(0) = 1;
++    } else {
++        X(0) = (uint64_t)-1;
++    }
+ }
+ static void looper_remove_fd(CPU* c, void* data) {
+     (void)data;
+     Looper* l = PTR(0);
+-    X(0) = l && host_epoll_ctl(l->epoll, 2 /* EPOLL_CTL_DEL */, (int)X(1), 0, 0) == 0 ? 1 : 0;
++    if (!l) {
++        X(0) = 0;
++        return;
++    }
++    int fd = (int)X(1);
++    pthread_mutex_lock(&l->lock);
++    looper_remove_fd_locked(l, fd);
++    pthread_mutex_unlock(&l->lock);
++    X(0) = host_epoll_ctl(l->epoll, 2 /* EPOLL_CTL_DEL */, fd, 0, 0) == 0 ? 1 : 0;
++}
++void hle_android_looper_poll(void) {
++#ifndef _WIN32
++    Looper* l = t_looper;
++    if (!l) return;
++    LooperFd snap[LOOPER_MAX_FDS];
++    struct pollfd pfds[LOOPER_MAX_FDS];
++    int n = 0;
++    pthread_mutex_lock(&l->lock);
++    for (int i = 0; i < l->fd_count; ++i) {
++        if (!l->fds[i].callback) continue;
++        snap[n] = l->fds[i];
++        pfds[n].fd = snap[n].fd;
++        pfds[n].events = (short)((snap[n].events & 1 ? POLLIN : 0) | (snap[n].events & 2 ? POLLOUT : 0));
++        pfds[n].revents = 0;
++        ++n;
++    }
++    pthread_mutex_unlock(&l->lock);
++    if (n == 0) return;
++    if (poll(pfds, (nfds_t)n, 0) <= 0) return;
++    for (int i = 0; i < n; ++i) {
++        if (!pfds[i].revents) continue;
++        uint32_t aev = 0;
++        if (pfds[i].revents & POLLIN) aev |= 1;
++        if (pfds[i].revents & POLLOUT) aev |= 2;
++        if (pfds[i].revents & POLLERR) aev |= 4;
++        if (pfds[i].revents & POLLHUP) aev |= 8;
++        if (pfds[i].revents & POLLNVAL) aev |= 16;
++        uint64_t args[3] = {(uint64_t)(int64_t)snap[i].fd, (uint64_t)aev, snap[i].data};
++        int keep = (int)bridge_call(snap[i].callback, args, 3);
++        if (keep == 0) {
++            pthread_mutex_lock(&l->lock);
++            looper_remove_fd_locked(l, snap[i].fd);
++            pthread_mutex_unlock(&l->lock);
++            host_epoll_ctl(l->epoll, 2 /* EPOLL_CTL_DEL */, snap[i].fd, 0, 0);
++        }
++    }
++#endif
+ }
+ 
+ /* ---- ASensorManager: a device without sensors (Off in docs/platforms/android-apps/interfaces.md) ---- */
+diff --git a/src/android/bridge/hle_libc.c b/src/android/bridge/hle_libc.c
+index d894651..9f789f3 100644
+--- a/src/android/bridge/hle_libc.c
++++ b/src/android/bridge/hle_libc.c
+@@ -548,6 +548,19 @@ static void memchr_chk(CPU* c, void* data) {
+     check_access("memchr", "read from", X(2), X(3));
+     X(0) = (uint64_t)(uintptr_t)memchr(PTR(0), (int)X(1), X(2));
+ }
++static void g_memrchr(CPU* c, void* data) {
++    (void)data;
++    const unsigned char* p = PTR(0);
++    unsigned char ch = (unsigned char)X(1);
++    size_t n = (size_t)X(2);
++    while (n > 0) {
++        if (p[--n] == ch) {
++            X(0) = (uint64_t)(uintptr_t)(p + n);
++            return;
++        }
++    }
++    X(0) = 0;
++}
+ static void strncpy_chk(CPU* c, void* data) {
+     (void)data;
+     check_access("strncpy", "write into", X(2), X(3));
+@@ -1643,6 +1656,7 @@ const HleSymbol hle_libc[] = {
+     {"__strncpy_chk2", strncpy_chk2, NULL},
+     {"__strncpy_chk", strncpy_chk, NULL},
+     {"__memchr_chk", memchr_chk, NULL},
++    {"memrchr", g_memrchr, NULL},
+     {"__strncat_chk", strncat_chk, NULL},
+     {"__strchr_chk", strchr_chk, NULL},
+     {"__strrchr_chk", strrchr_chk, NULL},
+diff --git a/src/android/bridge/hle_posix.c b/src/android/bridge/hle_posix.c
+index 5a10286..689dd80 100644
+--- a/src/android/bridge/hle_posix.c
++++ b/src/android/bridge/hle_posix.c
+@@ -2499,6 +2499,16 @@ static void nothing(CPU* c, void* data) {
+ }
+ #endif
+ 
++static void g_dup2(CPU* c, void* data) {
++    (void)data;
++    int oldfd = (int)X(0), newfd = (int)X(1);
++    if (newfd == 1 || newfd == 2) {
++        X(0) = (uint64_t)(int64_t)newfd;
++        return;
++    }
++    X(0) = wide_int(dup2(oldfd, newfd));
++}
++
+ #define P(name)          {#name, hle_pass, (void*)name}
+ #define PH(name, host)   {#name, hle_pass, (void*)host}
+ #define A(name, adapter) {#name, adapter, NULL}
+@@ -2524,7 +2534,7 @@ const HleSymbol hle_posix[] = {
+ #endif
+     A(stat, g_stat), A(lstat, g_lstat), A(fstat, g_fstat), A(fstat64, g_fstat), A(close, g_close),
+     A(stat64, g_stat), A(lstat64, g_lstat), A(sched_getcpu, g_sched_getcpu),
+-    P(chmod), P(dup), P(dup2), P(isatty), P(rmdir), P(unlink), P(opendir), P(closedir),
++    P(chmod), P(dup), A(dup2, g_dup2), P(isatty), P(rmdir), P(unlink), P(opendir), P(closedir),
+     A(fstatat, g_fstatat), A(fstatat64, g_fstatat), A(__umask_chk, g_umask_chk),
+     /* the process's working folder, which the JVM's relative paths share, as Android's do */
+     P(chdir),
+diff --git a/src/android/bridge/hle_sles.c b/src/android/bridge/hle_sles.c
+index df0d118..425ecaf 100644
+--- a/src/android/bridge/hle_sles.c
++++ b/src/android/bridge/hle_sles.c
+@@ -1,10 +1,19 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later
+    Copyright 2026 the ScarletNX contributors */
+-/* OpenSL ES (libOpenSLES) as HLE. Its interface IDs are objects: each SL_IID_* is a pointer to the interface's ID,
+-   which an app passes back to name the interface. The engine is not there yet (audio onto SDL is to come), so
+-   slCreateEngine reports SL_RESULT_FEATURE_UNSUPPORTED, which an app handles as a device without OpenSL ES */
++/* OpenSL ES (libOpenSLES) HLE backed by SDL3 Audio with exact PCM-rate monotonic pacing so
++   audio/video middleware (CRIWARE ADX2/Sofdec2, FMOD) outputs real audio and advances its A/V sync clock accurately. */
++#define _POSIX_C_SOURCE 200809L
++#include "android/bridge/bridge.h"
+ #include "android/bridge/hle.h"
+ #include "android/bridge/hle_impl.h"
++#include <SDL3/SDL.h>
++#include <pthread.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
+ 
+ #define IDS(F)                                                                                                         \
+     F(NULL) F(OBJECT) F(AUDIOIODEVICECAPABILITIES) F(LED) F(VIBRA) F(METADATAEXTRACTION) F(METADATATRAVERSAL)          \
+@@ -17,16 +26,416 @@
+     F(ANDROIDSIMPLEBUFFERQUEUE) F(ANDROIDBUFFERQUEUESOURCE) F(ANDROIDACOUSTICECHOCANCELLATION)                         \
+     F(ANDROIDAUTOMATICGAINCONTROL) F(ANDROIDNOISESUPPRESSION)
+ 
+-/* each ID's 16 bytes (their values are the interface's, and only their addresses matter here), and its pointer */
+ #define ID_OBJECT(name)                                                                                                \
+     static const unsigned char id_##name[16] = {#name[0]};                                                             \
+     static const void* const sl_iid_##name = id_##name;
+ IDS(ID_OBJECT)
+ #define ID_ENTRY(name) {"SL_IID_" #name, NULL, (void*)&sl_iid_##name},
+ 
++enum {
++    SL_OBJ_ENGINE = 1,
++    SL_OBJ_MIX = 2,
++    SL_OBJ_PLAYER = 3,
++    SL_Q_CAP = 64,
++};
++
++typedef struct {
++    uint64_t vtable; /* must be first: SLObjectItf points here */
++    int kind;
++    uint32_t state;
++    uint32_t play_state;
++    uint64_t bq_vtable;
++    uint64_t play_vtable;
++    uint64_t vol_vtable;
++    uint64_t cfg_vtable;
++    uint64_t eng_vtable;
++    uint64_t bq_cb;
++    uint64_t bq_ctx;
++    uint32_t bq_count;
++    uint32_t bq_index;
++    uint32_t q_head;
++    uint32_t q_sizes[SL_Q_CAP];
++    uint32_t rate;
++    uint32_t channels;
++    uint32_t bytes_per_sample;
++    uint64_t bytes_played;
++    SDL_AudioStream* stream;
++    pthread_mutex_t lock;
++    pthread_cond_t cond;
++    pthread_t thread;
++    bool has_thread;
++    bool alive;
++} SlObj;
++
++static pthread_once_t sl_once = PTHREAD_ONCE_INIT;
++static uint64_t vt_object[16];
++static uint64_t vt_engine[24];
++static uint64_t vt_play[16];
++static uint64_t vt_bq[8];
++static uint64_t vt_generic[24];
++
++static void ts_add_ns(struct timespec* ts, uint64_t ns) {
++    ts->tv_sec += (time_t)(ns / 1000000000ULL);
++    ts->tv_nsec += (long)(ns % 1000000000ULL);
++    if (ts->tv_nsec >= 1000000000L) {
++        ts->tv_sec += 1;
++        ts->tv_nsec -= 1000000000L;
++    }
++}
++
++static int64_t ts_diff_ns(const struct timespec* a, const struct timespec* b) {
++    return (int64_t)(a->tv_sec - b->tv_sec) * 1000000000LL + (int64_t)(a->tv_nsec - b->tv_nsec);
++}
++
++static void* sl_player_thread(void* arg) {
++    SlObj* o = (SlObj*)arg;
++    struct timespec next_ts = {0, 0};
++    bool has_clock = false;
++    for (;;) {
++        pthread_mutex_lock(&o->lock);
++        while (o->alive && (o->play_state != 3 || o->bq_count == 0 || o->bq_cb == 0)) {
++            has_clock = false;
++            pthread_cond_wait(&o->cond, &o->lock);
++        }
++        if (!o->alive) {
++            pthread_mutex_unlock(&o->lock);
++            break;
++        }
++        uint32_t buf_bytes = o->q_sizes[o->q_head];
++        uint64_t bps = (uint64_t)o->rate * (uint64_t)o->channels * (uint64_t)o->bytes_per_sample;
++        pthread_mutex_unlock(&o->lock);
++
++        if (bps == 0) bps = 48000ULL * 2 * 2;
++        uint64_t dur_ns = buf_bytes ? ((uint64_t)buf_bytes * 1000000000ULL) / bps : 5333333ULL;
++        if (dur_ns < 500000ULL) dur_ns = 500000ULL;
++        if (dur_ns > 200000000ULL) dur_ns = 200000000ULL;
++
++        struct timespec now;
++        clock_gettime(CLOCK_MONOTONIC, &now);
++        if (!has_clock || ts_diff_ns(&now, &next_ts) > 50000000LL) {
++            next_ts = now;
++            has_clock = true;
++        }
++        ts_add_ns(&next_ts, dur_ns);
++        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next_ts, NULL);
++
++        pthread_mutex_lock(&o->lock);
++        if (!o->alive) {
++            pthread_mutex_unlock(&o->lock);
++            break;
++        }
++        uint64_t cb = o->bq_cb;
++        uint64_t ctx = o->bq_ctx;
++        bool fire = (o->play_state == 3 && o->bq_count > 0 && cb != 0);
++        if (fire) {
++            uint32_t consumed = o->q_sizes[o->q_head];
++            o->q_head = (o->q_head + 1) % SL_Q_CAP;
++            o->bq_count--;
++            o->bq_index++;
++            o->bytes_played += consumed;
++        }
++        pthread_mutex_unlock(&o->lock);
++
++        if (fire) {
++            uint64_t args[2] = {(uint64_t)(uintptr_t)&o->bq_vtable, ctx};
++            bridge_call(cb, args, 2);
++        }
++    }
++    return NULL;
++}
++
++static void sl_ok(CPU* c, void* data) {
++    (void)data;
++    X(0) = 0; /* SL_RESULT_SUCCESS */
++}
++
++static void sl_void(CPU* c, void* data) {
++    (void)c;
++    (void)data;
++}
++
++static void sl_obj_realize(CPU* c, void* data) {
++    (void)data;
++    SlObj* o = PTR(0);
++    if (o) o->state = 2; /* SL_OBJECT_STATE_REALIZED */
++    X(0) = 0;
++}
++
++static void sl_obj_get_state(CPU* c, void* data) {
++    (void)data;
++    SlObj* o = PTR(0);
++    uint32_t st = o ? o->state : 2;
++    if (X(1)) memcpy(PTR(1), &st, sizeof st);
++    X(0) = 0;
++}
++
++static void sl_obj_destroy(CPU* c, void* data) {
++    (void)data;
++    SlObj* o = PTR(0);
++    if (!o) return;
++    if (o->has_thread) {
++        pthread_mutex_lock(&o->lock);
++        o->alive = false;
++        pthread_cond_broadcast(&o->cond);
++        pthread_mutex_unlock(&o->lock);
++        pthread_join(o->thread, NULL);
++    }
++    if (o->stream) {
++        SDL_DestroyAudioStream(o->stream);
++        o->stream = NULL;
++    }
++    pthread_cond_destroy(&o->cond);
++    pthread_mutex_destroy(&o->lock);
++    free(o);
++}
++
++static SlObj* sl_new_obj(int kind, uint32_t rate, uint32_t channels, uint32_t bytes_per_sample, bool is_float) {
++    SlObj* o = calloc(1, sizeof *o);
++    if (!o) return NULL;
++    o->vtable = (uint64_t)(uintptr_t)vt_object;
++    o->kind = kind;
++    o->state = 1; /* SL_OBJECT_STATE_UNREALIZED */
++    o->play_state = 1; /* SL_PLAYSTATE_STOPPED */
++    o->eng_vtable = (uint64_t)(uintptr_t)vt_engine;
++    o->play_vtable = (uint64_t)(uintptr_t)vt_play;
++    o->bq_vtable = (uint64_t)(uintptr_t)vt_bq;
++    o->vol_vtable = (uint64_t)(uintptr_t)vt_generic;
++    o->cfg_vtable = (uint64_t)(uintptr_t)vt_generic;
++    o->rate = rate ? rate : 48000;
++    o->channels = channels ? channels : 2;
++    o->bytes_per_sample = bytes_per_sample ? bytes_per_sample : 2;
++    pthread_mutex_init(&o->lock, NULL);
++    pthread_cond_init(&o->cond, NULL);
++    o->alive = true;
++    if (kind == SL_OBJ_PLAYER) {
++        if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
++            SDL_AudioFormat fmt = is_float ? SDL_AUDIO_F32
++                                  : (o->bytes_per_sample == 4 ? SDL_AUDIO_S32 : SDL_AUDIO_S16);
++            SDL_AudioSpec spec = {fmt, (int)o->channels, (int)o->rate};
++            o->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
++            if (o->stream) {
++                fprintf(stderr, "scarletnx-android: OpenSL ES: SDL3 audio opened (%u Hz, %u ch, %s)\n",
++                        o->rate, o->channels, is_float ? "f32" : (o->bytes_per_sample == 4 ? "s32" : "s16"));
++            }
++        }
++        if (pthread_create(&o->thread, NULL, sl_player_thread, o) == 0) {
++            o->has_thread = true;
++        }
++    }
++    return o;
++}
++
++static void sl_obj_get_interface(CPU* c, void* data) {
++    (void)data;
++    SlObj* o = PTR(0);
++    const void* iid = PTR(1);
++    void* out = PTR(2);
++    if (!o || !out) {
++        X(0) = 2; /* SL_RESULT_PARAMETER_INVALID */
++        return;
++    }
++    uint64_t itf = (uint64_t)(uintptr_t)&o->cfg_vtable;
++    if (iid == sl_iid_ENGINE) itf = (uint64_t)(uintptr_t)&o->eng_vtable;
++    else if (iid == sl_iid_PLAY) itf = (uint64_t)(uintptr_t)&o->play_vtable;
++    else if (iid == sl_iid_ANDROIDSIMPLEBUFFERQUEUE || iid == sl_iid_BUFFERQUEUE) itf = (uint64_t)(uintptr_t)&o->bq_vtable;
++    else if (iid == sl_iid_VOLUME) itf = (uint64_t)(uintptr_t)&o->vol_vtable;
++    else if (iid == sl_iid_OBJECT) itf = (uint64_t)(uintptr_t)&o->vtable;
++    memcpy(out, &itf, sizeof itf);
++    X(0) = 0;
++}
++
++static void sl_eng_create_player(CPU* c, void* data) {
++    (void)data;
++    if (!X(1)) {
++        X(0) = 2;
++        return;
++    }
++    uint32_t rate = 48000, channels = 2, bps = 2;
++    bool is_float = false;
++    if (X(2)) {
++        /* SLDataSource { void* pLocator; void* pFormat; } */
++        uint64_t fmt_ptr = 0;
++        memcpy(&fmt_ptr, (const char*)PTR(2) + 8, 8);
++        if (fmt_ptr) {
++            uint32_t f[8] = {0};
++            memcpy(f, (const void*)(uintptr_t)fmt_ptr, sizeof f);
++            if (f[0] == 2 || f[0] == 0x80000002u) { /* SL_DATAFORMAT_PCM / SL_ANDROID_DATAFORMAT_PCM_EX */
++                if (f[1] >= 1 && f[1] <= 8) channels = f[1];
++                uint32_t hz = f[2] / 1000u;
++                if (hz >= 8000 && hz <= 192000) rate = hz;
++                uint32_t bits = f[4] >= 8 ? f[4] : f[3];
++                if (bits == 16) bps = 2;
++                else if (bits == 32) bps = 4;
++                if (f[0] == 0x80000002u && f[7] == 3) is_float = true; /* SL_ANDROID_PCM_REPRESENTATION_FLOAT */
++            }
++            fprintf(stderr, "scarletnx-android: OpenSL ES: CreateAudioPlayer (fmt=0x%x rate=%u ch=%u bps=%u float=%d)\n",
++                    f[0], rate, channels, bps, (int)is_float);
++        }
++    }
++    SlObj* p = sl_new_obj(SL_OBJ_PLAYER, rate, channels, bps, is_float);
++    uint64_t addr = (uint64_t)(uintptr_t)p;
++    memcpy(PTR(1), &addr, sizeof addr);
++    X(0) = p ? 0 : 3;
++}
++
++static void sl_eng_create_mix(CPU* c, void* data) {
++    (void)data;
++    if (!X(1)) {
++        X(0) = 2;
++        return;
++    }
++    SlObj* m = sl_new_obj(SL_OBJ_MIX, 0, 0, 0, false);
++    uint64_t addr = (uint64_t)(uintptr_t)m;
++    memcpy(PTR(1), &addr, sizeof addr);
++    X(0) = m ? 0 : 3;
++}
++
++static SlObj* obj_from_play(uint64_t ptr) {
++    return (SlObj*)((char*)(uintptr_t)ptr - offsetof(SlObj, play_vtable));
++}
++static SlObj* obj_from_bq(uint64_t ptr) {
++    return (SlObj*)((char*)(uintptr_t)ptr - offsetof(SlObj, bq_vtable));
++}
++
++static void sl_play_set_state(CPU* c, void* data) {
++    (void)data;
++    SlObj* o = obj_from_play(X(0));
++    uint32_t st = (uint32_t)X(1);
++    pthread_mutex_lock(&o->lock);
++    o->play_state = st;
++    if (o->stream) {
++        if (st == 3) SDL_ResumeAudioStreamDevice(o->stream);
++        else SDL_PauseAudioStreamDevice(o->stream);
++    }
++    pthread_cond_broadcast(&o->cond);
++    pthread_mutex_unlock(&o->lock);
++    X(0) = 0;
++}
++
++static void sl_play_get_state(CPU* c, void* data) {
++    (void)data;
++    SlObj* o = obj_from_play(X(0));
++    pthread_mutex_lock(&o->lock);
++    uint32_t st = o->play_state;
++    pthread_mutex_unlock(&o->lock);
++    if (X(1)) memcpy(PTR(1), &st, sizeof st);
++    X(0) = 0;
++}
++
++static void sl_play_get_zero32(CPU* c, void* data) {
++    (void)data;
++    uint32_t z = 0;
++    if (X(1)) memcpy(PTR(1), &z, sizeof z);
++    X(0) = 0;
++}
++
++static void sl_play_get_position(CPU* c, void* data) {
++    (void)data;
++    SlObj* o = obj_from_play(X(0));
++    pthread_mutex_lock(&o->lock);
++    uint64_t bps = (uint64_t)o->rate * (uint64_t)o->channels * (uint64_t)o->bytes_per_sample;
++    uint32_t ms = bps ? (uint32_t)((o->bytes_played * 1000ULL) / bps) : (o->bq_index * 10u);
++    pthread_mutex_unlock(&o->lock);
++    if (X(1)) memcpy(PTR(1), &ms, sizeof ms);
++    X(0) = 0;
++}
++
++static void sl_bq_enqueue(CPU* c, void* data) {
++    (void)data;
++    SlObj* o = obj_from_bq(X(0));
++    const void* buf = PTR(1);
++    uint32_t sz = (uint32_t)X(2);
++    static bool logged = false;
++    if (!logged) {
++        logged = true;
++        fprintf(stderr, "scarletnx-android: OpenSL ES: first Enqueue (size=%u)\n", sz);
++    }
++    pthread_mutex_lock(&o->lock);
++    if (o->stream && buf && sz > 0) {
++        SDL_PutAudioStreamData(o->stream, buf, (int)sz);
++    }
++    if (o->bq_count < SL_Q_CAP) {
++        o->q_sizes[(o->q_head + o->bq_count) % SL_Q_CAP] = sz;
++        o->bq_count++;
++    }
++    pthread_cond_broadcast(&o->cond);
++    pthread_mutex_unlock(&o->lock);
++    X(0) = 0;
++}
++
++static void sl_bq_clear(CPU* c, void* data) {
++    (void)data;
++    SlObj* o = obj_from_bq(X(0));
++    pthread_mutex_lock(&o->lock);
++    o->bq_count = 0;
++    o->q_head = 0;
++    if (o->stream) SDL_ClearAudioStream(o->stream);
++    pthread_mutex_unlock(&o->lock);
++    X(0) = 0;
++}
++
++static void sl_bq_get_state(CPU* c, void* data) {
++    (void)data;
++    SlObj* o = obj_from_bq(X(0));
++    pthread_mutex_lock(&o->lock);
++    struct { uint32_t count; uint32_t index; } st = {o->bq_count, o->bq_index};
++    pthread_mutex_unlock(&o->lock);
++    if (X(1)) memcpy(PTR(1), &st, sizeof st);
++    X(0) = 0;
++}
++
++static void sl_bq_register_cb(CPU* c, void* data) {
++    (void)data;
++    SlObj* o = obj_from_bq(X(0));
++    pthread_mutex_lock(&o->lock);
++    o->bq_cb = X(1);
++    o->bq_ctx = X(2);
++    pthread_cond_broadcast(&o->cond);
++    pthread_mutex_unlock(&o->lock);
++    X(0) = 0;
++}
++
++static void sl_init_tables(void) {
++    uint64_t ok = bridge_export("SL::ok", sl_ok, NULL);
++    uint64_t nop = bridge_export("SL::void", sl_void, NULL);
++    for (size_t i = 0; i < sizeof vt_generic / sizeof vt_generic[0]; ++i) vt_generic[i] = ok;
++    for (size_t i = 0; i < sizeof vt_object / sizeof vt_object[0]; ++i) vt_object[i] = ok;
++    vt_object[0] = bridge_export("SLObject::Realize", sl_obj_realize, NULL);
++    vt_object[1] = ok; /* Resume */
++    vt_object[2] = bridge_export("SLObject::GetState", sl_obj_get_state, NULL);
++    vt_object[3] = bridge_export("SLObject::GetInterface", sl_obj_get_interface, NULL);
++    vt_object[4] = ok; /* RegisterCallback */
++    vt_object[5] = nop; /* AbortAsyncOperation */
++    vt_object[6] = bridge_export("SLObject::Destroy", sl_obj_destroy, NULL);
++
++    for (size_t i = 0; i < sizeof vt_engine / sizeof vt_engine[0]; ++i) vt_engine[i] = ok;
++    vt_engine[2] = bridge_export("SLEngine::CreateAudioPlayer", sl_eng_create_player, NULL);
++    vt_engine[7] = bridge_export("SLEngine::CreateOutputMix", sl_eng_create_mix, NULL);
++
++    for (size_t i = 0; i < sizeof vt_play / sizeof vt_play[0]; ++i) vt_play[i] = ok;
++    vt_play[0] = bridge_export("SLPlay::SetPlayState", sl_play_set_state, NULL);
++    vt_play[1] = bridge_export("SLPlay::GetPlayState", sl_play_get_state, NULL);
++    vt_play[2] = bridge_export("SLPlay::GetDuration", sl_play_get_zero32, NULL);
++    vt_play[3] = bridge_export("SLPlay::GetPosition", sl_play_get_position, NULL);
++
++    for (size_t i = 0; i < sizeof vt_bq / sizeof vt_bq[0]; ++i) vt_bq[i] = ok;
++    vt_bq[0] = bridge_export("SLBQ::Enqueue", sl_bq_enqueue, NULL);
++    vt_bq[1] = bridge_export("SLBQ::Clear", sl_bq_clear, NULL);
++    vt_bq[2] = bridge_export("SLBQ::GetState", sl_bq_get_state, NULL);
++    vt_bq[3] = bridge_export("SLBQ::RegisterCallback", sl_bq_register_cb, NULL);
++}
++
+ static void create_engine(CPU* c, void* data) {
+     (void)data;
+-    X(0) = 12; /* SL_RESULT_FEATURE_UNSUPPORTED */
++    pthread_once(&sl_once, sl_init_tables);
++    if (!X(0)) {
++        X(0) = 2; /* SL_RESULT_PARAMETER_INVALID */
++        return;
++    }
++    SlObj* e = sl_new_obj(SL_OBJ_ENGINE, 0, 0, 0, false);
++    uint64_t addr = (uint64_t)(uintptr_t)e;
++    memcpy(PTR(0), &addr, sizeof addr);
++    X(0) = e ? 0 : 3;
+ }
+ 
+ const HleSymbol hle_sles[] = {
+diff --git a/src/android/bridge/jni.c b/src/android/bridge/jni.c
+index 43f22c4..695a6bb 100644
+--- a/src/android/bridge/jni.c
++++ b/src/android/bridge/jni.c
+@@ -297,9 +297,14 @@ static jmethodID remap_method(JNIEnv* env, jmethodID id) {
+ 
+ /* GetMethodID and GetStaticMethodID: the ID's signature recorded for the calls with variable arguments */
+ static void jni_get_method(CPU* c, void* data) {
++    const char* mname = STR(2);
+     const char* sig = STR(3);
+     uint64_t env_arg = X(0);
+     jni_generic(c, data);
++    if (!X(0)) {
++        fprintf(stderr, "scarletnx-jni: %s FAILED: name=%s sig=%s\n",
++                functions[(unsigned)(uintptr_t)data].name, mname ? mname : "(null)", sig ? sig : "(null)");
++    }
+     X(0) = (uint64_t)(uintptr_t)remap_method(host_env(env_arg), (jmethodID)(uintptr_t)X(0));
+     record_method((jmethodID)(uintptr_t)X(0), sig);
+ }
+@@ -338,10 +343,38 @@ static void jni_variadic(CPU* c, void* data) {
+     bool nonvirtual = !strncmp(name, "CallNonvirtual", 14);
+     unsigned id_at = nonvirtual ? 3 : 2;
+     jmethodID id = (jmethodID)(uintptr_t)X(id_at);
+-    const char* params = method_params(id);
++    const char* params = id ? method_params(id) : NULL;
++    if (!params && id) {
++        JNIEnv* env = host_env(X(0));
++        jboolean is_static = !strncmp(name, "CallStatic", 10);
++        jclass cls = is_static || nonvirtual || !strncmp(name, "NewObject", 9)
++                         ? (jclass)(uintptr_t)X(nonvirtual ? 2 : 1)
++                         : (X(1) ? (*env)->GetObjectClass(env, (jobject)(uintptr_t)X(1)) : NULL);
++        if (cls) {
++            jobject method = (*env)->ToReflectedMethod(env, cls, id, is_static);
++            if (method) {
++                jclass runtime = (*env)->FindClass(env, "snx/dalvik/Runtime");
++                jmethodID sig_of = runtime ? (*env)->GetStaticMethodID(env, runtime, "signature",
++                                                                       "(Ljava/lang/reflect/Executable;)Ljava/lang/String;")
++                                           : NULL;
++                jstring sig = sig_of ? (*env)->CallStaticObjectMethod(env, runtime, sig_of, method) : NULL;
++                const char* chars = sig ? (*env)->GetStringUTFChars(env, sig, NULL) : NULL;
++                if (chars) {
++                    record_method(id, chars);
++                    (*env)->ReleaseStringUTFChars(env, sig, chars);
++                    params = method_params(id);
++                }
++                (*env)->DeleteLocalRef(env, method);
++            }
++            if (!is_static && !nonvirtual && strncmp(name, "NewObject", 9) != 0) (*env)->DeleteLocalRef(env, cls);
++        }
++        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
++    }
+     if (!params) {
+-        fprintf(stderr, "scarletnx-android: JNI %s of a method ID the bridge didn't see made\n", name);
+-        abort();
++        fprintf(stderr, "scarletnx-android: JNI %s of unknown/null method ID %p from lr=0x%llx (returning 0)\n",
++                name, (void*)id, (unsigned long long)c->x[30]);
++        X(0) = 0;
++        return;
+     }
+     GuestArgs a;
+     if (va) args_from_va_list(&a, X(id_at + 1));
+@@ -410,6 +443,10 @@ static void jni_find_class(CPU* c, void* data) {
+             (*env)->Throw(env, pending);
+         }
+     }
++    if (!found) {
++        fprintf(stderr, "scarletnx-jni: FindClass FAILED: %s (t_app_calls=%d, lr=0x%llx)\n",
++                name ? name : "(null)", t_app_calls, (unsigned long long)c->x[30]);
++    }
+     X(0) = (uint64_t)(uintptr_t)found;
+ }
+ 
+diff --git a/src/android/framework/android/app/GameManager.java b/src/android/framework/android/app/GameManager.java
+new file mode 100644
+index 0000000..175a176
+--- /dev/null
++++ b/src/android/framework/android/app/GameManager.java
+@@ -0,0 +1,14 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package android.app;
++
++public class GameManager {
++    public static final int GAME_MODE_UNSUPPORTED = 0;
++    public static final int GAME_MODE_STANDARD = 1;
++    public static final int GAME_MODE_PERFORMANCE = 2;
++    public static final int GAME_MODE_BATTERY = 3;
++    public static final int GAME_MODE_CUSTOM = 4;
++
++    public GameManager() {}
++    public int getGameMode() { return GAME_MODE_STANDARD; }
++    public void setGameState(GameState gameState) {}
++}
+diff --git a/src/android/framework/android/app/GameState.java b/src/android/framework/android/app/GameState.java
+new file mode 100644
+index 0000000..9f41fbb
+--- /dev/null
++++ b/src/android/framework/android/app/GameState.java
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package android.app;
++
++import android.os.Parcel;
++import android.os.Parcelable;
++
++public final class GameState implements Parcelable {
++    public static final int MODE_UNKNOWN = 0;
++    public static final int MODE_NONE = 1;
++    public static final int MODE_GAMEPLAY_INTERRUPTIBLE = 2;
++    public static final int MODE_GAMEPLAY_UNINTERRUPTIBLE = 3;
++    public static final int MODE_CONTENT = 4;
++
++    private final boolean mIsLoading;
++    private final int mMode;
++    private final int mLabel;
++    private final int mQuality;
++
++    public GameState(boolean isLoading, int mode) {
++        this(isLoading, mode, -1, -1);
++    }
++
++    public GameState(boolean isLoading, int mode, int label, int quality) {
++        this.mIsLoading = isLoading;
++        this.mMode = mode;
++        this.mLabel = label;
++        this.mQuality = quality;
++    }
++
++    public boolean isLoading() { return mIsLoading; }
++    public int getMode() { return mMode; }
++    public int getLabel() { return mLabel; }
++    public int getQuality() { return mQuality; }
++
++    @Override public int describeContents() { return 0; }
++    @Override public void writeToParcel(Parcel dest, int flags) {}
++}
+diff --git a/src/android/framework/android/content/res/AssetManager.java b/src/android/framework/android/content/res/AssetManager.java
+index 36b855e..29f0afb 100644
+--- a/src/android/framework/android/content/res/AssetManager.java
++++ b/src/android/framework/android/content/res/AssetManager.java
+@@ -127,14 +127,15 @@ public final class AssetManager implements AutoCloseable {
+                                                        0x0104000b, 0x0104000d, 0x0104000e, 0x0104000f, 0x01040013};
+     private static final String[] FRAMEWORK_STRINGS = {"Cancel", "Copy", "Cut", "No", "OK", "Paste", "Select all",
+                                                        "Unknown", "<Untitled>", "Yes"};
++    private static final String[] FRAMEWORK_STRING_NAMES = {"cancel", "copy", "cut", "no", "ok", "paste", "selectAll",
++                                                            "unknownName", "untitled", "yes"};
+ 
+     synchronized String getResourceName(int resid) {
+         String name = nativeGetResourceName(handle, resid);
+         for (int i = 0; name == null && i < FRAMEWORK_NAMED.length; ++i)
+             if (FRAMEWORK_NAMED[i] == resid) name = FRAMEWORK_NAMES[i];
+-        String[] strings = {"cancel", "copy", "cut", "no", "ok", "paste", "selectAll", "unknownName", "untitled", "yes"};
+         for (int i = 0; name == null && i < FRAMEWORK_STRING_IDS.length; ++i)
+-            if (FRAMEWORK_STRING_IDS[i] == resid) name = "android:string/" + strings[i];
++            if (FRAMEWORK_STRING_IDS[i] == resid) name = "android:string/" + FRAMEWORK_STRING_NAMES[i];
+         for (int i = 0; name == null && i < FRAMEWORK_INTEGERS.length; i += 2)
+             if (FRAMEWORK_INTEGERS[i] == resid) name = "android:integer/" + FRAMEWORK_INTEGER_NAMES[i / 2];
+         for (int i = 0; name == null && i < FRAMEWORK_COLORS.length; i += 2)
+@@ -143,7 +144,25 @@ public final class AssetManager implements AutoCloseable {
+     }
+ 
+     synchronized int getResourceIdentifier(String name, String type, String pkg) {
+-        return nativeGetResourceIdentifier(handle, name, type, pkg);
++        int id = nativeGetResourceIdentifier(handle, name, type, pkg);
++        if (id != 0 || name == null) return id;
++        if (pkg == null || "android".equals(pkg)) {
++            if ("string".equals(type)) {
++                for (int i = 0; i < FRAMEWORK_STRING_NAMES.length; ++i)
++                    if (FRAMEWORK_STRING_NAMES[i].equals(name)) return FRAMEWORK_STRING_IDS[i];
++            } else if ("integer".equals(type)) {
++                for (int i = 0; i < FRAMEWORK_INTEGER_NAMES.length; ++i)
++                    if (FRAMEWORK_INTEGER_NAMES[i].equals(name)) return FRAMEWORK_INTEGERS[i * 2];
++            } else if ("color".equals(type)) {
++                for (int i = 0; i < FRAMEWORK_COLOR_NAMES.length; ++i)
++                    if (FRAMEWORK_COLOR_NAMES[i].equals(name)) return FRAMEWORK_COLORS[i * 2];
++            } else if ("style".equals(type)) {
++                String full = "android:style/" + name;
++                for (int i = 0; i < FRAMEWORK_NAMES.length; ++i)
++                    if (FRAMEWORK_NAMES[i].equals(full)) return FRAMEWORK_NAMED[i];
++            }
++        }
++        return 0;
+     }
+ 
+     synchronized long createTheme() {
+diff --git a/src/android/framework/android/media/MediaCodec.java b/src/android/framework/android/media/MediaCodec.java
+index b5bc3bd..1441590 100644
+--- a/src/android/framework/android/media/MediaCodec.java
++++ b/src/android/framework/android/media/MediaCodec.java
+@@ -6,7 +6,7 @@ import android.view.Surface;
+ import java.io.IOException;
+ import java.nio.ByteBuffer;
+ 
+-/** Encoders and decoders. No codec is here, so none can be created. */
++/** Video decoder backed by ScarletNX's bundled FFmpeg (libavcodec + libswscale). */
+ public final class MediaCodec {
+     public static final int BUFFER_FLAG_KEY_FRAME = 1, BUFFER_FLAG_CODEC_CONFIG = 2, BUFFER_FLAG_END_OF_STREAM = 4,
+         BUFFER_FLAG_PARTIAL_FRAME = 8;
+@@ -14,11 +14,34 @@ public final class MediaCodec {
+     public static final int INFO_TRY_AGAIN_LATER = -1, INFO_OUTPUT_FORMAT_CHANGED = -2, INFO_OUTPUT_BUFFERS_CHANGED = -3;
+     public static final int CRYPTO_MODE_UNENCRYPTED = 0, CRYPTO_MODE_AES_CTR = 1, CRYPTO_MODE_AES_CBC = 2;
+ 
+-    private MediaCodec() {}
++    private static native long nativeCreate(String mime);
++    private static native void nativeDestroy(long handle);
++    private static native void nativeFlush(long handle);
++    private static native int nativeSendPacket(long handle, ByteBuffer buf, int offset, int size, long ptsUs, int flags);
++    private static native int nativeReceiveFrame(long handle, ByteBuffer y, ByteBuffer u, ByteBuffer v, long[] meta);
++
++    private long handle;
++    private final String mime;
++    private final ByteBuffer inBuf = ByteBuffer.allocateDirect(2 * 1024 * 1024);
++    private ByteBuffer yBuf, uBuf, vBuf;
++    private int vidW = 1280, vidH = 720;
++    private boolean sentFormat, pendingFrame, sentEos, inputBackpressure;
++    private long pendingPts;
++    private final long[] meta = new long[3];
++    private MediaFormat outFormat;
++
++    private MediaCodec(String mime, long handle) {
++        this.mime = mime;
++        this.handle = handle;
++        this.outFormat = MediaFormat.createVideoFormat(mime, vidW, vidH);
++    }
+ 
+     public static MediaCodec createDecoderByType(String type) throws IOException {
+         if (type == null) throw new NullPointerException("type");
+-        throw new IOException("snx: no decoder for " + type);
++        long h = nativeCreate(type);
++        if (h == 0) throw new IOException("snx: no decoder for " + type);
++        android.util.Log.i("snx-media", "MediaCodec.createDecoderByType(" + type + ") -> FFmpeg decoder");
++        return new MediaCodec(type, h);
+     }
+     public static MediaCodec createEncoderByType(String type) throws IOException {
+         if (type == null) throw new NullPointerException("type");
+@@ -26,24 +49,165 @@ public final class MediaCodec {
+     }
+     public static MediaCodec createByCodecName(String name) throws IOException {
+         if (name == null) throw new NullPointerException("name");
+-        throw new IOException("snx: no codec " + name);
+-    }
+-
+-    public void configure(MediaFormat format, Surface surface, MediaCrypto crypto, int flags) {}
+-    public void start() {}
+-    public void stop() {}
+-    public void flush() {}
+-    public void release() {}
+-    public void reset() {}
+-    public int dequeueInputBuffer(long timeoutUs) { return INFO_TRY_AGAIN_LATER; }
+-    public int dequeueOutputBuffer(BufferInfo info, long timeoutUs) { return INFO_TRY_AGAIN_LATER; }
+-    public void queueInputBuffer(int index, int offset, int size, long presentationTimeUs, int flags) {}
++        return createDecoderByType("video/avc");
++    }
++
++    private void ensureBuffers(int w, int h) {
++        int yNeed = w * h;
++        int cNeed = (w / 2) * (h / 2);
++        if (yBuf == null || yBuf.capacity() < yNeed) {
++            int allocW = Math.max(w, 1920);
++            int allocH = Math.max(h, 1088);
++            yBuf = ByteBuffer.allocateDirect(allocW * allocH);
++            uBuf = ByteBuffer.allocateDirect((allocW / 2) * (allocH / 2));
++            vBuf = ByteBuffer.allocateDirect((allocW / 2) * (allocH / 2));
++        }
++        vidW = w;
++        vidH = h;
++        outFormat.setInteger(MediaFormat.KEY_WIDTH, w);
++        outFormat.setInteger(MediaFormat.KEY_HEIGHT, h);
++        outFormat.setInteger("stride", w);
++        outFormat.setInteger("slice-height", h);
++        outFormat.setInteger(MediaFormat.KEY_COLOR_FORMAT, 0x7F420888);
++    }
++
++    public void configure(MediaFormat format, Surface surface, MediaCrypto crypto, int flags) {
++        int w = 1280, h = 720;
++        if (format != null) {
++            outFormat = new MediaFormat(format);
++            w = format.getInteger(MediaFormat.KEY_WIDTH, 1280);
++            h = format.getInteger(MediaFormat.KEY_HEIGHT, 720);
++        }
++        ensureBuffers(w, h);
++        android.util.Log.i("snx-media", "MediaCodec.configure(" + w + "x" + h + ", surface=" + surface + ")");
++    }
++    public void start() {
++        sentFormat = false;
++        pendingFrame = false;
++        sentEos = false;
++        inputBackpressure = false;
++        if (yBuf == null) ensureBuffers(vidW, vidH);
++    }
++    public void stop() {
++        if (handle != 0) nativeFlush(handle);
++        pendingFrame = false;
++        sentEos = false;
++        inputBackpressure = false;
++    }
++    public void flush() {
++        if (handle != 0) nativeFlush(handle);
++        pendingFrame = false;
++        sentEos = false;
++        inputBackpressure = false;
++    }
++    public void release() {
++        if (handle != 0) {
++            nativeDestroy(handle);
++            handle = 0;
++        }
++    }
++    public void reset() {
++        flush();
++        sentFormat = false;
++    }
++
++    public int dequeueInputBuffer(long timeoutUs) {
++        if (handle == 0 || inputBackpressure) return INFO_TRY_AGAIN_LATER;
++        return 0;
++    }
++
++    public void queueInputBuffer(int index, int offset, int size, long presentationTimeUs, int flags) {
++        if (handle == 0) return;
++        int r = nativeSendPacket(handle, inBuf, offset, size, presentationTimeUs, flags);
++        inputBackpressure = (r == 1);
++    }
++
++    public int dequeueOutputBuffer(BufferInfo info, long timeoutUs) {
++        if (handle == 0) return INFO_TRY_AGAIN_LATER;
++        if (pendingFrame) {
++            pendingFrame = false;
++            if (info != null) info.set(0, vidW * vidH * 3 / 2, pendingPts, 0);
++            return 0;
++        }
++        if (sentEos) return INFO_TRY_AGAIN_LATER;
++        if (yBuf == null) ensureBuffers(vidW, vidH);
++        int r = nativeReceiveFrame(handle, yBuf, uBuf, vBuf, meta);
++        inputBackpressure = false;
++        if (r == 1) {
++            int w = (int) meta[0], h = (int) meta[1];
++            pendingPts = meta[2];
++            if (!sentFormat || w != vidW || h != vidH) {
++                ensureBuffers(w, h);
++                sentFormat = true;
++                pendingFrame = true;
++                return INFO_OUTPUT_FORMAT_CHANGED;
++            }
++            if (info != null) info.set(0, w * h * 3 / 2, pendingPts, 0);
++            return 0;
++        }
++        if (r == 2) {
++            sentEos = true;
++            if (info != null) info.set(0, 0, pendingPts, BUFFER_FLAG_END_OF_STREAM);
++            return 0;
++        }
++        return INFO_TRY_AGAIN_LATER;
++    }
++
+     public void releaseOutputBuffer(int index, boolean render) {}
+-    public ByteBuffer getInputBuffer(int index) { return null; }
+-    public ByteBuffer getOutputBuffer(int index) { return null; }
+-    @Deprecated public ByteBuffer[] getInputBuffers() { return new ByteBuffer[0]; }
+-    @Deprecated public ByteBuffer[] getOutputBuffers() { return new ByteBuffer[0]; }
+-    public MediaFormat getOutputFormat() { return new MediaFormat(); }
++    public ByteBuffer getInputBuffer(int index) { inBuf.clear(); return inBuf; }
++    public ByteBuffer getOutputBuffer(int index) { if (yBuf == null) ensureBuffers(vidW, vidH); yBuf.clear(); return yBuf; }
++
++    private static final class DecodedPlane extends Image.Plane {
++        private final ByteBuffer buf;
++        private final int rowStride;
++        private final int byteSize;
++        DecodedPlane(ByteBuffer b, int rs, int sz) { buf = b; rowStride = rs; byteSize = sz; }
++        @Override public int getRowStride() { return rowStride; }
++        @Override public int getPixelStride() { return 1; }
++        @Override public ByteBuffer getBuffer() {
++            ByteBuffer dup = buf.duplicate();
++            dup.position(0);
++            dup.limit(Math.min(byteSize, dup.capacity()));
++            return dup;
++        }
++    }
++
++    private final class DecodedImage extends Image {
++        private final Plane[] planes;
++        DecodedImage() {
++            int cw = vidW / 2, ch = vidH / 2;
++            planes = new Plane[] {
++                new DecodedPlane(yBuf, vidW, vidW * vidH),
++                new DecodedPlane(uBuf, cw, cw * ch),
++                new DecodedPlane(vBuf, cw, cw * ch)
++            };
++        }
++        @Override public int getFormat() { return 35; /* YUV_420_888 */ }
++        @Override public int getWidth() { return vidW; }
++        @Override public int getHeight() { return vidH; }
++        @Override public long getTimestamp() { return pendingPts * 1000L; }
++        @Override public Plane[] getPlanes() { return planes; }
++        @Override public void close() {}
++    }
++
++    public Image getOutputImage(int index) {
++        if (yBuf == null) ensureBuffers(vidW, vidH);
++        return new DecodedImage();
++    }
++
++    public String getName() { return "snx.ffmpeg." + mime; }
++    public MediaCodecInfo getCodecInfo() { return new MediaCodecInfo(); }
++    @Deprecated public ByteBuffer[] getInputBuffers() { return new ByteBuffer[] {inBuf}; }
++    @Deprecated public ByteBuffer[] getOutputBuffers() { return new ByteBuffer[] {getOutputBuffer(0)}; }
++    public MediaFormat getOutputFormat() { return outFormat; }
++
++    public static final class CodecException extends IllegalStateException {
++        public CodecException(String msg) { super(msg); }
++        public boolean isTransient() { return false; }
++        public boolean isRecoverable() { return false; }
++        public int getErrorCode() { return 0; }
++        public String getDiagnosticInfo() { return "snx.ffmpeg.CodecException"; }
++    }
+ 
+     public static final class BufferInfo {
+         public int offset, size, flags;
+@@ -60,27 +224,17 @@ public final class MediaCodec {
+         public int numSubSamples, mode;
+         public int[] numBytesOfClearData, numBytesOfEncryptedData;
+         public byte[] key, iv;
+-        private Pattern pattern = new Pattern(0, 0);
+ 
+         public CryptoInfo() {}
+ 
+         public void set(int newNumSubSamples, int[] newNumBytesOfClearData, int[] newNumBytesOfEncryptedData,
+-                byte[] newKey, byte[] newIV, int newMode) {
+-            numSubSamples = newNumSubSamples; numBytesOfClearData = newNumBytesOfClearData;
+-            numBytesOfEncryptedData = newNumBytesOfEncryptedData; key = newKey; iv = newIV; mode = newMode;
+-            pattern = new Pattern(0, 0);
+-        }
+-
+-        public void setPattern(Pattern newPattern) { pattern = newPattern != null ? newPattern : new Pattern(0, 0); }
+-        public Pattern getPattern() { return new Pattern(pattern.getEncryptBlocks(), pattern.getSkipBlocks()); }
+-
+-        public static final class Pattern {
+-            private int encrypt, skip;
+-
+-            public Pattern(int blocksToEncrypt, int blocksToSkip) { set(blocksToEncrypt, blocksToSkip); }
+-            public void set(int blocksToEncrypt, int blocksToSkip) { encrypt = blocksToEncrypt; skip = blocksToSkip; }
+-            public int getSkipBlocks() { return skip; }
+-            public int getEncryptBlocks() { return encrypt; }
++                        byte[] newKey, byte[] newIv, int newMode) {
++            numSubSamples = newNumSubSamples;
++            numBytesOfClearData = newNumBytesOfClearData;
++            numBytesOfEncryptedData = newNumBytesOfEncryptedData;
++            key = newKey;
++            iv = newIv;
++            mode = newMode;
+         }
+     }
+ }
+diff --git a/src/android/framework/android/media/MediaCodecInfo.java b/src/android/framework/android/media/MediaCodecInfo.java
+new file mode 100644
+index 0000000..2dc5d30
+--- /dev/null
++++ b/src/android/framework/android/media/MediaCodecInfo.java
+@@ -0,0 +1,28 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package android.media;
++
++import android.util.Range;
++
++public final class MediaCodecInfo {
++    MediaCodecInfo() {}
++
++    public String getName() { return "snx.stub.codec"; }
++    public boolean isEncoder() { return false; }
++    public String[] getSupportedTypes() { return new String[0]; }
++    public CodecCapabilities getCapabilitiesForType(String type) { return new CodecCapabilities(); }
++
++    public static final class CodecCapabilities {
++        public int[] colorFormats = new int[0];
++        public CodecCapabilities() {}
++        public VideoCapabilities getVideoCapabilities() { return new VideoCapabilities(); }
++    }
++
++    public static final class VideoCapabilities {
++        public VideoCapabilities() {}
++        public Range<Integer> getSupportedWidths() { return new Range<>(16, 4096); }
++        public Range<Integer> getSupportedHeights() { return new Range<>(16, 4096); }
++        public Range<Double> getSupportedFrameRatesFor(int width, int height) { return new Range<>(1.0, 60.0); }
++        public boolean isSizeSupported(int width, int height) { return true; }
++        public boolean areSizeAndRateSupported(int width, int height, double frameRate) { return true; }
++    }
++}
+diff --git a/src/android/framework/android/os/Environment.java b/src/android/framework/android/os/Environment.java
+index dc6fe41..2c293fe 100644
+--- a/src/android/framework/android/os/Environment.java
++++ b/src/android/framework/android/os/Environment.java
+@@ -31,7 +31,9 @@ public class Environment {
+     public static String getExternalStorageState(File path) { return MEDIA_MOUNTED; }
+     @Deprecated public static String getStorageState(File path) { return getExternalStorageState(path); }
+     public static boolean isExternalStorageRemovable() { return false; }
++    public static boolean isExternalStorageRemovable(File path) { return false; }
+     public static boolean isExternalStorageEmulated() { return true; }
++    public static boolean isExternalStorageEmulated(File path) { return true; }
+     /** "All files access", which an app that asks for MANAGE_EXTERNAL_STORAGE has, as each permission it asks for here */
+     public static boolean isExternalStorageManager() {
+         return snx.android.app.Package.get().permissions.contains("android.permission.MANAGE_EXTERNAL_STORAGE");
+diff --git a/src/android/framework/android/view/PixelCopy.java b/src/android/framework/android/view/PixelCopy.java
+new file mode 100644
+index 0000000..6ef4d42
+--- /dev/null
++++ b/src/android/framework/android/view/PixelCopy.java
+@@ -0,0 +1,48 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright 2026 the ScarletNX contributors
++package android.view;
++
++import android.graphics.Bitmap;
++import android.graphics.Rect;
++import android.os.Handler;
++
++/** Minimal android.view.PixelCopy stub for Unity surfaceDestroyed / pause snapshots. */
++public final class PixelCopy {
++    public static final int SUCCESS = 0;
++    public static final int ERROR_UNKNOWN = 1;
++    public static final int ERROR_TIMEOUT = 2;
++    public static final int ERROR_SOURCE_NO_DATA = 3;
++    public static final int ERROR_SOURCE_INVALID = 4;
++    public static final int ERROR_DESTINATION_INVALID = 5;
++
++    public interface OnPixelCopyFinishedListener {
++        void onPixelCopyFinished(int copyResult);
++    }
++
++    private PixelCopy() {}
++
++    private static void finish(OnPixelCopyFinishedListener listener, Handler handler) {
++        if (listener == null) return;
++        if (handler != null) handler.post(() -> listener.onPixelCopyFinished(ERROR_SOURCE_NO_DATA));
++        else listener.onPixelCopyFinished(ERROR_SOURCE_NO_DATA);
++    }
++
++    public static void request(SurfaceView source, Bitmap dest, OnPixelCopyFinishedListener listener, Handler listenerThread) {
++        finish(listener, listenerThread);
++    }
++    public static void request(SurfaceView source, Rect srcRect, Bitmap dest, OnPixelCopyFinishedListener listener, Handler listenerThread) {
++        finish(listener, listenerThread);
++    }
++    public static void request(Surface source, Bitmap dest, OnPixelCopyFinishedListener listener, Handler listenerThread) {
++        finish(listener, listenerThread);
++    }
++    public static void request(Surface source, Rect srcRect, Bitmap dest, OnPixelCopyFinishedListener listener, Handler listenerThread) {
++        finish(listener, listenerThread);
++    }
++    public static void request(Window source, Bitmap dest, OnPixelCopyFinishedListener listener, Handler listenerThread) {
++        finish(listener, listenerThread);
++    }
++    public static void request(Window source, Rect srcRect, Bitmap dest, OnPixelCopyFinishedListener listener, Handler listenerThread) {
++        finish(listener, listenerThread);
++    }
++}
+diff --git a/src/android/framework/android/webkit/JsPromptResult.java b/src/android/framework/android/webkit/JsPromptResult.java
+new file mode 100644
+index 0000000..e784c33
+--- /dev/null
++++ b/src/android/framework/android/webkit/JsPromptResult.java
+@@ -0,0 +1,8 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright 2026 the ScarletNX contributors
++package android.webkit;
++
++public class JsPromptResult extends JsResult {
++    public JsPromptResult() {}
++    public void confirm(String result) { confirm(); }
++}
+diff --git a/src/android/framework/android/webkit/WebChromeClient.java b/src/android/framework/android/webkit/WebChromeClient.java
+index b600e90..eef5976 100644
+--- a/src/android/framework/android/webkit/WebChromeClient.java
++++ b/src/android/framework/android/webkit/WebChromeClient.java
+@@ -28,6 +28,7 @@ public class WebChromeClient {
+     public void onCloseWindow(WebView window) {}
+     public boolean onJsAlert(WebView view, String url, String message, JsResult result) { return false; }
+     public boolean onJsConfirm(WebView view, String url, String message, JsResult result) { return false; }
++    public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) { return false; }
+     public void onPermissionRequest(PermissionRequest request) { request.deny(); }
+     public void onPermissionRequestCanceled(PermissionRequest request) {}
+     public boolean onConsoleMessage(ConsoleMessage consoleMessage) { return false; }
+diff --git a/src/android/framework/android/webkit/WebSettings.java b/src/android/framework/android/webkit/WebSettings.java
+index 9ed2966..bc0a146 100644
+--- a/src/android/framework/android/webkit/WebSettings.java
++++ b/src/android/framework/android/webkit/WebSettings.java
+@@ -74,6 +74,9 @@ public abstract class WebSettings {
+     public void setBlockNetworkImage(boolean flag) { setFlag("blockImages", flag); }
+     public void setBlockNetworkLoads(boolean flag) { setFlag("blockLoads", flag); }
+     public void setDatabaseEnabled(boolean flag) { setFlag("database", flag); }
++    @Deprecated public void setDatabasePath(String databasePath) {}
++    @Deprecated public String getDatabasePath() { return ""; }
++    @Deprecated public void setGeolocationDatabasePath(String databasePath) {}
+     @Deprecated public void setAppCacheEnabled(boolean flag) { setFlag("appCache", flag); }
+     @Deprecated public void setAppCachePath(String path) {}
+     @Deprecated public void setSavePassword(boolean save) {}
+diff --git a/src/android/framework/android/webkit/WebView.java b/src/android/framework/android/webkit/WebView.java
+index f9cc251..e13d65c 100644
+--- a/src/android/framework/android/webkit/WebView.java
++++ b/src/android/framework/android/webkit/WebView.java
+@@ -7,12 +7,25 @@ import android.graphics.Canvas;
+ import android.os.Handler;
+ import android.os.Looper;
+ import android.util.AttributeSet;
++import android.util.Log;
+ import android.widget.FrameLayout;
++import java.io.BufferedReader;
++import java.io.IOException;
++import java.io.OutputStream;
++import java.net.StandardProtocolFamily;
++import java.net.UnixDomainSocketAddress;
++import java.nio.channels.Channels;
++import java.nio.channels.SocketChannel;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Path;
++import java.util.Map;
++import java.util.concurrent.ConcurrentHashMap;
++import java.util.concurrent.atomic.AtomicInteger;
++import org.json.JSONObject;
+ 
+ /**
+- * A web page's view (Off in docs/platforms/android-apps/interfaces.md: no web engine). It keeps its settings and clients, and a page
+- * it loads starts and finishes empty, as a blank page, so an app's flow goes on: onPageStarted and onPageFinished
+- * come, a script's result is "null", and nothing draws.
++ * Android WebView backed by the host WebKitGTK helper when SNX_WEBVIEW_SOCK is available,
++ * falling back to an inert blank page when running headless.
+  */
+ public class WebView extends FrameLayout {
+     public static final int RENDERER_PRIORITY_WAIVED = 0, RENDERER_PRIORITY_BOUND = 1, RENDERER_PRIORITY_IMPORTANT = 2;
+@@ -28,27 +41,153 @@ public class WebView extends FrameLayout {
+         public String getExtra() { return null; }
+     }
+ 
++    private static final AtomicInteger NEXT_ID = new AtomicInteger(1);
++    private static final AtomicInteger NEXT_REQ = new AtomicInteger(1);
++    private static final ConcurrentHashMap<Integer, WebView> VIEWS = new ConcurrentHashMap<>();
++    private static final Object BRIDGE_LOCK = new Object();
++    private static boolean bridgeTried;
++    private static OutputStream bridgeOut;
++
++    private final int viewId = NEXT_ID.getAndIncrement();
+     private final WebSettings settings = new WebSettings.Values();
+     private WebViewClient client = new WebViewClient();
+     private WebChromeClient chrome;
+     private String url, title;
++    private int progress = 100;
++    private boolean canBack, canForward, destroyed;
+     private final Handler main = new Handler(Looper.getMainLooper());
++    private final ConcurrentHashMap<String, Object> jsInterfaces = new ConcurrentHashMap<>();
++    private final ConcurrentHashMap<Integer, ValueCallback<String>> jsCallbacks = new ConcurrentHashMap<>();
++
++    private static boolean ensureBridge() {
++        synchronized (BRIDGE_LOCK) {
++            if (bridgeOut != null) return true;
++            if (bridgeTried) return false;
++            bridgeTried = true;
++            String sockPath = System.getenv("SNX_WEBVIEW_SOCK");
++            if (sockPath == null || sockPath.isEmpty()) return false;
++            try {
++                SocketChannel ch = SocketChannel.open(StandardProtocolFamily.UNIX);
++                ch.connect(UnixDomainSocketAddress.of(Path.of(sockPath)));
++                bridgeOut = Channels.newOutputStream(ch);
++                BufferedReader reader = new BufferedReader(Channels.newReader(ch, StandardCharsets.UTF_8));
++                Thread t = new Thread(() -> readLoop(reader), "snx-webview-bridge");
++                t.setDaemon(true);
++                t.start();
++                Log.i("snx-webview", "Connected to host WebKitGTK helper: " + sockPath);
++                return true;
++            } catch (Exception e) {
++                Log.w("snx-webview", "Host WebKitGTK helper unavailable (" + e.getMessage() + "), using blank fallback");
++                return false;
++            }
++        }
++    }
++
++    private static void sendCmd(JSONObject obj) {
++        if (!ensureBridge()) return;
++        byte[] data = (obj.toString() + "\n").getBytes(StandardCharsets.UTF_8);
++        synchronized (BRIDGE_LOCK) {
++            if (bridgeOut == null) return;
++            try {
++                bridgeOut.write(data);
++                bridgeOut.flush();
++            } catch (IOException e) {
++                bridgeOut = null;
++            }
++        }
++    }
++
++    private static void readLoop(BufferedReader reader) {
++        try {
++            String line;
++            while ((line = reader.readLine()) != null) {
++                if (line.isEmpty()) continue;
++                try {
++                    JSONObject msg = new JSONObject(line);
++                    int id = msg.optInt("id", -1);
++                    WebView wv = VIEWS.get(id);
++                    if (wv != null) wv.handleEvent(msg);
++                } catch (Exception ignored) {}
++            }
++        } catch (IOException ignored) {
++        } finally {
++            synchronized (BRIDGE_LOCK) { bridgeOut = null; }
++        }
++    }
++
++    private void handleEvent(JSONObject msg) {
++        String evt = msg.optString("evt", "");
++        main.post(() -> {
++            if (destroyed) return;
++            switch (evt) {
++                case "pageStarted" -> {
++                    url = msg.optString("url", url);
++                    progress = 10;
++                    client.onPageStarted(this, url, null);
++                }
++                case "pageFinished" -> {
++                    url = msg.optString("url", url);
++                    canBack = msg.optBoolean("canBack", false);
++                    canForward = msg.optBoolean("canForward", false);
++                    progress = 100;
++                    client.onPageFinished(this, url);
++                }
++                case "progress" -> {
++                    progress = msg.optInt("progress", 100);
++                    if (chrome != null) chrome.onProgressChanged(this, progress);
++                }
++                case "title" -> {
++                    title = msg.optString("title", "");
++                    if (chrome != null) chrome.onReceivedTitle(this, title);
++                }
++                case "navUrl" -> {
++                    String navUrl = msg.optString("url", "");
++                    if (!navUrl.isEmpty()) client.shouldOverrideUrlLoading(this, navUrl);
++                }
++                case "jsCall" -> {
++                    String iface = msg.optString("iface", "Unity");
++                    String payload = msg.optString("msg", "");
++                    Object obj = jsInterfaces.get(iface);
++                    if (obj != null) {
++                        try {
++                            obj.getClass().getMethod("call", String.class).invoke(obj, payload);
++                        } catch (Exception e) {
++                            Log.w("snx-webview", "jsCall failed for " + iface + ": " + e);
++                        }
++                    }
++                }
++                case "jsResult" -> {
++                    int reqId = msg.optInt("reqId", 0);
++                    ValueCallback<String> cb = jsCallbacks.remove(reqId);
++                    if (cb != null) cb.onReceiveValue(msg.optString("value", "null"));
++                }
++                default -> {}
++            }
++        });
++    }
+ 
+     public WebView(Context context) { this(context, null); }
+     public WebView(Context context, AttributeSet attrs) { this(context, attrs, 0); }
+     public WebView(Context context, AttributeSet attrs, int defStyleAttr) { this(context, attrs, defStyleAttr, 0); }
+     public WebView(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+         super(context, attrs, defStyleAttr, defStyleRes);
++        VIEWS.put(viewId, this);
++        if (ensureBridge()) {
++            try {
++                JSONObject o = new JSONObject();
++                o.put("cmd", "create");
++                o.put("id", viewId);
++                o.put("w", 960);
++                o.put("h", 600);
++                o.put("ua", settings.getUserAgentString());
++                sendCmd(o);
++            } catch (Exception ignored) {}
++        }
+     }
+ 
+     public static void setWebContentsDebuggingEnabled(boolean enabled) {}
+     public static void setDataDirectorySuffix(String suffix) {}
+     public static String findAddress(String addr) { return null; }
+-    /**
+-     * The WebView provider's package: AOSP's, whose support library glue (org.chromium.support_lib_glue) is inert as
+-     * this WebView is. Its version is a recent one's, as AndroidX WebKit asks of the provider (105 or later) before it
+-     * uses some of its features
+-     */
+     public static android.content.pm.PackageInfo getCurrentWebViewPackage() {
+         android.content.pm.PackageInfo info = new android.content.pm.PackageInfo();
+         info.packageName = "com.android.webview";
+@@ -64,20 +203,63 @@ public class WebView extends FrameLayout {
+     public void setWebChromeClient(WebChromeClient client) { chrome = client; }
+     public WebChromeClient getWebChromeClient() { return chrome; }
+ 
+-    /** a page that loads blank: the client hears it start and finish */
+-    public void loadUrl(String url) {
++    @Override public void setVisibility(int visibility) {
++        super.setVisibility(visibility);
++        if (ensureBridge()) {
++            try {
++                JSONObject o = new JSONObject();
++                o.put("cmd", "setVisible");
++                o.put("id", viewId);
++                o.put("visible", visibility == VISIBLE);
++                sendCmd(o);
++            } catch (Exception ignored) {}
++        }
++    }
++
++    public void loadUrl(String url) { loadUrl(url, null); }
++    public void loadUrl(String url, Map<String, String> additionalHttpHeaders) {
+         this.url = url;
++        Log.i("snx-webview", "loadUrl(" + url + ")");
++        if (ensureBridge()) {
++            try {
++                JSONObject ua = new JSONObject();
++                ua.put("cmd", "setUa");
++                ua.put("id", viewId);
++                ua.put("ua", settings.getUserAgentString());
++                sendCmd(ua);
++
++                JSONObject o = new JSONObject();
++                o.put("cmd", "loadUrl");
++                o.put("id", viewId);
++                o.put("url", url != null ? url : "about:blank");
++                if (additionalHttpHeaders != null && !additionalHttpHeaders.isEmpty()) {
++                    JSONObject h = new JSONObject();
++                    for (Map.Entry<String, String> e : additionalHttpHeaders.entrySet()) {
++                        if (e.getKey() != null && e.getValue() != null) h.put(e.getKey(), e.getValue());
++                    }
++                    o.put("headers", h);
++                }
++                sendCmd(o);
++                if (getVisibility() == VISIBLE) {
++                    JSONObject vis = new JSONObject();
++                    vis.put("cmd", "setVisible");
++                    vis.put("id", viewId);
++                    vis.put("visible", true);
++                    sendCmd(vis);
++                }
++                return;
++            } catch (Exception ignored) {}
++        }
+         main.post(() -> {
+             client.onPageStarted(this, url, null);
+             if (chrome != null) chrome.onProgressChanged(this, 100);
+             client.onPageFinished(this, url);
+         });
+     }
+-    public void loadUrl(String url, java.util.Map<String, String> additionalHttpHeaders) { loadUrl(url); }
+-    /** no history is kept: an empty one */
++
+     public WebBackForwardList copyBackForwardList() { return new WebBackForwardList(java.util.List.of(), -1); }
+-    public boolean canGoBackOrForward(int steps) { return false; }
+-    public void goBackOrForward(int steps) {}
++    public boolean canGoBackOrForward(int steps) { return steps < 0 ? canBack : (steps > 0 && canForward); }
++    public void goBackOrForward(int steps) { if (steps < 0) goBack(); else if (steps > 0) goForward(); }
+     public WebBackForwardList saveState(android.os.Bundle outState) { return null; }
+     public WebBackForwardList restoreState(android.os.Bundle inState) { return null; }
+     public interface FindListener {
+@@ -93,27 +275,73 @@ public class WebView extends FrameLayout {
+     public static ClassLoader getWebViewClassLoader() { return WebView.class.getClassLoader(); }
+     public Looper getWebViewLooper() { return Looper.getMainLooper(); }
+     public android.print.PrintDocumentAdapter createPrintDocumentAdapter(String documentName) { return null; }
+-    public void loadData(String data, String mimeType, String encoding) { loadUrl("about:blank"); }
++    public void loadData(String data, String mimeType, String encoding) { loadDataWithBaseURL("about:blank", data, mimeType, encoding, null); }
+     public void loadDataWithBaseURL(String baseUrl, String data, String mimeType, String encoding, String historyUrl) {
+-        loadUrl(baseUrl != null ? baseUrl : "about:blank");
++        this.url = baseUrl != null ? baseUrl : "about:blank";
++        if (ensureBridge()) {
++            try {
++                JSONObject o = new JSONObject();
++                o.put("cmd", "loadData");
++                o.put("id", viewId);
++                o.put("baseUrl", this.url);
++                o.put("data", data != null ? data : "");
++                sendCmd(o);
++                return;
++            } catch (Exception ignored) {}
++        }
++        loadUrl(this.url);
+     }
+     public void postUrl(String url, byte[] postData) { loadUrl(url); }
+-    public void reload() { if (url != null) loadUrl(url); }
+-    public void stopLoading() {}
+-    public boolean canGoBack() { return false; }
+-    public boolean canGoForward() { return false; }
+-    public void goBack() {}
+-    public void goForward() {}
++    public void reload() {
++        if (ensureBridge()) {
++            try { JSONObject o = new JSONObject(); o.put("cmd", "reload"); o.put("id", viewId); sendCmd(o); return; } catch (Exception ignored) {}
++        }
++        if (url != null) loadUrl(url);
++    }
++    public void stopLoading() {
++        if (ensureBridge()) {
++            try { JSONObject o = new JSONObject(); o.put("cmd", "stopLoading"); o.put("id", viewId); sendCmd(o); } catch (Exception ignored) {}
++        }
++    }
++    public boolean canGoBack() { return canBack; }
++    public boolean canGoForward() { return canForward; }
++    public void goBack() {
++        if (ensureBridge()) {
++            try { JSONObject o = new JSONObject(); o.put("cmd", "goBack"); o.put("id", viewId); sendCmd(o); } catch (Exception ignored) {}
++        }
++    }
++    public void goForward() {
++        if (ensureBridge()) {
++            try { JSONObject o = new JSONObject(); o.put("cmd", "goForward"); o.put("id", viewId); sendCmd(o); } catch (Exception ignored) {}
++        }
++    }
+     public String getUrl() { return url; }
+     public String getOriginalUrl() { return url; }
+     public String getTitle() { return title; }
+-    public int getProgress() { return 100; }
++    public int getProgress() { return progress; }
+     public int getContentHeight() { return 0; }
+     public void evaluateJavascript(String script, ValueCallback<String> resultCallback) {
++        if (ensureBridge()) {
++            try {
++                int reqId = resultCallback != null ? NEXT_REQ.getAndIncrement() : 0;
++                if (resultCallback != null) jsCallbacks.put(reqId, resultCallback);
++                JSONObject o = new JSONObject();
++                o.put("cmd", "evalJs");
++                o.put("id", viewId);
++                o.put("script", script != null ? script : "");
++                o.put("reqId", reqId);
++                sendCmd(o);
++                return;
++            } catch (Exception ignored) {}
++        }
+         if (resultCallback != null) main.post(() -> resultCallback.onReceiveValue("null"));
+     }
+-    public void addJavascriptInterface(Object object, String name) {}
+-    public void removeJavascriptInterface(String name) {}
++    public void addJavascriptInterface(Object object, String name) {
++        if (object != null && name != null) jsInterfaces.put(name, object);
++    }
++    public void removeJavascriptInterface(String name) {
++        if (name != null) jsInterfaces.remove(name);
++    }
+     public void clearCache(boolean includeDiskFiles) {}
+     public void clearHistory() {}
+     public void clearFormData() {}
+@@ -122,7 +350,14 @@ public class WebView extends FrameLayout {
+     public void onResume() {}
+     public void pauseTimers() {}
+     public void resumeTimers() {}
+-    public void destroy() {}
++    public void destroy() {
++        destroyed = true;
++        VIEWS.remove(viewId);
++        jsCallbacks.clear();
++        if (ensureBridge()) {
++            try { JSONObject o = new JSONObject(); o.put("cmd", "destroy"); o.put("id", viewId); sendCmd(o); } catch (Exception ignored) {}
++        }
++    }
+     public void setInitialScale(int scaleInPercent) {}
+     public void setNetworkAvailable(boolean networkUp) {}
+     public void setDownloadListener(DownloadListener listener) {}
+diff --git a/src/android/framework/snx/android/app/Package.java b/src/android/framework/snx/android/app/Package.java
+index 33c2615..1db2580 100644
+--- a/src/android/framework/snx/android/app/Package.java
++++ b/src/android/framework/snx/android/app/Package.java
+@@ -55,14 +55,19 @@ public final class Package {
+         try (XmlBlock block = new XmlBlock(data); XmlResourceParser p = block.newParser()) {
+             ComponentInfo component = null;
+             ArrayList<String> filterActions = null, filterCategories = null;
++            boolean inQueries = false;
+             for (int e = p.next(); e != XmlPullParser.END_DOCUMENT; e = p.next()) {
+                 if (e == XmlPullParser.END_TAG) {
+                     String tag = p.getName();
++                    if (tag.equals("queries")) { inQueries = false; continue; }
++                    if (inQueries) continue;
+                     if (tag.equals("activity") || tag.equals("activity-alias") || tag.equals("service") || tag.equals("receiver") || tag.equals("provider"))
+                         component = null;
+                     continue;
+                 }
+                 if (e != XmlPullParser.START_TAG) continue;
++                if (p.getName().equals("queries")) { inQueries = true; continue; }
++                if (inQueries) continue;
+                 switch (p.getName()) {
+                     case "manifest" -> {
+                         info.packageName = p.getAttributeValue(null, "package");
+diff --git a/src/android/framework/snx/android/ui/Window.java b/src/android/framework/snx/android/ui/Window.java
+index 611e573..457a8c3 100644
+--- a/src/android/framework/snx/android/ui/Window.java
++++ b/src/android/framework/snx/android/ui/Window.java
+@@ -142,7 +142,7 @@ public final class Window {
+                     android.util.Log.w("snx", "no Vulkan renderer: running headless");
+                     return;
+                 }
+-                if (nativeHasWindow()) Looper.getMainLooper().getQueue().setWaiter(new Pump());
++                Looper.getMainLooper().getQueue().setWaiter(new Pump());
+             }
+             java.util.List<android.graphics.Bitmap> bitmaps = frame.bitmaps();
+             int n = bitmaps.size();
+diff --git a/src/android/hwui/render.c b/src/android/hwui/render.c
+index 67a70dd..6d8d418 100644
+--- a/src/android/hwui/render.c
++++ b/src/android/hwui/render.c
+@@ -2250,11 +2250,20 @@ static void JNICALL native_present(JNIEnv* env, jclass unused, jint width, jint
+    unused), the count of them. Kinds: 1 a pointer, 2 a key, 3 a size, 4 the window closed */
+ static jint JNICALL native_poll(JNIEnv* env, jclass unused, jfloatArray out) {
+     (void)unused;
++    hle_android_looper_poll();
+     if (!r.host.window) return 0;
+     jsize room = (*env)->GetArrayLength(env, out) / 8;
+     jfloat events[8 * 64];
+     if (room > 64) room = 64;
+     jint n = 0;
++    int lw = 0, lh = 0, pw = 0, ph = 0, aw = 0, ah = 0;
++    SDL_GetWindowSize(r.host.window, &lw, &lh);
++    SDL_GetWindowSizeInPixels(r.host.window, &pw, &ph);
++    hle_android_window(&aw, &ah);
++    int tw = aw > 0 ? aw : (pw > 0 ? pw : r.width);
++    int th = ah > 0 ? ah : (ph > 0 ? ph : r.height);
++    float sx = (lw > 0 && tw > 0) ? (float)tw / (float)lw : 1.0f;
++    float sy = (lh > 0 && th > 0) ? (float)th / (float)lh : 1.0f;
+     SDL_Event e;
+     while (n < room && SDL_PollEvent(&e)) {
+         jfloat* v = events + 8 * n;
+@@ -2264,13 +2273,31 @@ static jint JNICALL native_poll(JNIEnv* env, jclass unused, jfloatArray out) {
+         case SDL_EVENT_MOUSE_BUTTON_UP:
+             if (e.button.button != SDL_BUTTON_LEFT) continue;
+             v[0] = 1, v[1] = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? 0 : 1;
+-            v[2] = e.button.x, v[3] = e.button.y;
++            v[2] = e.button.x * sx, v[3] = e.button.y * sy;
+             break;
+         case SDL_EVENT_MOUSE_MOTION:
+             if (!(e.motion.state & SDL_BUTTON_LMASK)) continue;
+-            v[0] = 1, v[1] = 2, v[2] = e.motion.x, v[3] = e.motion.y;
++            v[0] = 1, v[1] = 2, v[2] = e.motion.x * sx, v[3] = e.motion.y * sy;
++            break;
++        case SDL_EVENT_FINGER_DOWN:
++        case SDL_EVENT_FINGER_UP:
++        case SDL_EVENT_FINGER_MOTION:
++            v[0] = 1;
++            v[1] = e.type == SDL_EVENT_FINGER_DOWN ? 0 : e.type == SDL_EVENT_FINGER_UP ? 1 : 2;
++            v[2] = e.tfinger.x * (float)tw;
++            v[3] = e.tfinger.y * (float)th;
+             break;
+         case SDL_EVENT_KEY_DOWN:
++            if (e.key.key == SDLK_F11 ||
++                ((e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) && (e.key.mod & SDL_KMOD_ALT))) {
++                if (r.host.window) {
++                    bool fs = (SDL_GetWindowFlags(r.host.window) & SDL_WINDOW_FULLSCREEN) != 0;
++                    SDL_SetWindowFullscreen(r.host.window, !fs);
++                    if (fs) SDL_RestoreWindow(r.host.window);
++                }
++                continue;
++            }
++            /* fall through */
+         case SDL_EVENT_KEY_UP:
+             v[0] = 2, v[1] = e.type == SDL_EVENT_KEY_DOWN ? 0 : 1;
+             v[4] = (jfloat)e.key.key, v[5] = (jfloat)e.key.mod;
+@@ -2292,7 +2319,22 @@ static jint JNICALL native_poll(JNIEnv* env, jclass unused, jfloatArray out) {
+             }
+             continue;
+         }
++        case SDL_EVENT_WINDOW_MAXIMIZED:
++            if (r.host.window && !(SDL_GetWindowFlags(r.host.window) & SDL_WINDOW_FULLSCREEN)) {
++                SDL_SetWindowFullscreen(r.host.window, true);
++            }
++            continue;
++        case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
++        case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
++            SDL_GetWindowSize(r.host.window, &lw, &lh);
++            SDL_GetWindowSizeInPixels(r.host.window, &pw, &ph);
++            if (pw > 0 && ph > 0) {
++                v[0] = 3, v[2] = (jfloat)pw, v[3] = (jfloat)ph;
++                break;
++            }
++            continue;
+         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
++            SDL_GetWindowSize(r.host.window, &lw, &lh);
+             v[0] = 3, v[2] = (jfloat)e.window.data1, v[3] = (jfloat)e.window.data2;
+             break;
+         case SDL_EVENT_QUIT:
+diff --git a/src/android/runtime/main.c b/src/android/runtime/main.c
+index 3157278..a953d6a 100644
+--- a/src/android/runtime/main.c
++++ b/src/android/runtime/main.c
+@@ -6,6 +6,7 @@
+ #include "android/bridge/linker.h"
+ #include "android/bridge/hle_signal.h"
+ #include "android/runtime/audio.h"
++#include "android/runtime/mediacodec_jni.h"
+ #include "android/runtime/main.h"
+ #include "android/dex/translate.h"
+ #include "android/res/asset_jni.h"
+@@ -26,6 +27,7 @@
+ #include "common/utilities/config_file.h"
+ #include "common/utilities/common.h"
+ #include "common/utilities/zip.h"
++#include <SDL3/SDL.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -206,7 +208,7 @@ static void run_app(Run* run) {
+     if (!android_app_register(env) || !android_xml_register(env) || !android_assets_register(env) ||
+         !android_sqlite_register(env) || !android_text_register(env) || !android_image_register(env) ||
+         !android_render_register(env) || !android_bridge_register(env) || !android_egl_register(env) ||
+-        !android_audio_register(env) || !android_fds_register(env))
++        !android_audio_register(env) || !android_mediacodec_register(env) || !android_fds_register(env))
+         return;
+     jclass main_class = (*env)->FindClass(env, "snx/android/Main");
+     jmethodID main = main_class ? (*env)->GetStaticMethodID(env, main_class, "main", "([Ljava/lang/String;)V") : NULL;
+@@ -309,24 +311,58 @@ static int run_apk(const char* argv0, const char* apk, const char* framework, ch
+     fprintf(stderr, "scarletnx-android: the network is %s (the Network setting)\n", online ? "on" : "off");
+     char* data_option = snx_format("-Dsnx.android.data=%s", install.data_dir);
+     char* network_option = snx_format("-Dsnx.android.network=%d", online ? 1 : 0);
+-    char** all = calloc(option_count + 3, sizeof *all);
++    /* Match the host primary display aspect ratio on windowed startup (user -J-Dsnx.android.* still wins). */
++    bool is_headless = false;
++    for (size_t i = 0; i < option_count; ++i)
++        if (options[i] && !strcmp(options[i], "-Dsnx.android.headless=true")) is_headless = true;
++    char* width_option = NULL;
++    char* height_option = NULL;
++    if (!is_headless && SDL_InitSubSystem(SDL_INIT_VIDEO)) {
++        SDL_DisplayID disp = SDL_GetPrimaryDisplay();
++        const SDL_DisplayMode* dm = disp ? SDL_GetDesktopDisplayMode(disp) : NULL;
++        if (dm && dm->w > 0 && dm->h > 0) {
++            int long_side = dm->w >= dm->h ? dm->w : dm->h;
++            int short_side = dm->w >= dm->h ? dm->h : dm->w;
++            /* Scale to ~75% of screen size while keeping exact screen aspect ratio. */
++            int win_long = (long_side * 3) / 4;
++            int win_short = (short_side * 3) / 4;
++            if (win_short < 480) {
++                win_short = 480;
++                win_long = (int)((int64_t)480 * long_side / short_side);
++            }
++            /* Device.java starts portrait (width <= height) and rotates to landscape when the app requests it. */
++            width_option = snx_format("-Dsnx.android.width=%d", win_short);
++            height_option = snx_format("-Dsnx.android.height=%d", win_long);
++            fprintf(stderr, "scarletnx-android: display %dx%d -> initial window %dx%d (screen aspect)\n",
++                    dm->w, dm->h, win_long, win_short);
++        }
++    }
++    size_t extra = 3 + (width_option && height_option ? 2 : 0);
++    char** all = calloc(option_count + extra, sizeof *all);
+     free(folder);
+     free(fonts);
+     if (!fonts_option || !data_option || !network_option || !all) {
+         free(fonts_option);
+         free(data_option);
+         free(network_option);
++        free(width_option);
++        free(height_option);
+         free(all);
+         free(jar);
+         android_app_close();
+         android_install_free(&install);
+         return 1;
+     }
+-    all[0] = fonts_option;
+-    all[1] = data_option;
+-    all[2] = network_option;
+-    for (size_t i = 0; i < option_count; ++i) all[i + 3] = options[i];
+-    Run run = {jar, all, option_count + 3, 1};
++    size_t idx = 0;
++    all[idx++] = fonts_option;
++    all[idx++] = data_option;
++    all[idx++] = network_option;
++    if (width_option && height_option) {
++        all[idx++] = width_option;
++        all[idx++] = height_option;
++    }
++    for (size_t i = 0; i < option_count; ++i) all[idx++] = options[i];
++    Run run = {jar, all, idx, 1};
+ #ifdef _WIN32
+     HANDLE thread = CreateThread(NULL, 16u << 20, run_thread, &run, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+     if (thread) {
+@@ -345,6 +381,8 @@ static int run_apk(const char* argv0, const char* apk, const char* framework, ch
+     free(fonts_option);
+     free(data_option);
+     free(network_option);
++    free(width_option);
++    free(height_option);
+     free(jar);
+     android_app_close();
+     android_install_free(&install);
+diff --git a/src/android/runtime/mediacodec_jni.c b/src/android/runtime/mediacodec_jni.c
+new file mode 100644
+index 0000000..a0dc7bb
+--- /dev/null
++++ b/src/android/runtime/mediacodec_jni.c
+@@ -0,0 +1,254 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* FFmpeg-backed video decoder for android.media.MediaCodec (H.264 / VP8 / VP9 -> YUV420P). */
++#include "android/runtime/mediacodec_jni.h"
++#include "android/runtime/jvm.h"
++#include <libavcodec/avcodec.h>
++#include <libavutil/imgutils.h>
++#include <libswscale/swscale.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define MC_OUT_CAP 32
++
++typedef struct {
++    AVCodecContext* ctx;
++    AVPacket* pkt;
++    AVFrame* out_q[MC_OUT_CAP];
++    int out_head;
++    int out_count;
++    struct SwsContext* sws;
++    int sws_w, sws_h, sws_fmt;
++    bool sent_eos;
++    bool reached_eof;
++    int pkts_in;
++    int frames_out;
++} McDecoder;
++
++static void clear_out_queue(McDecoder* d) {
++    while (d->out_count > 0) {
++        av_frame_free(&d->out_q[d->out_head]);
++        d->out_head = (d->out_head + 1) % MC_OUT_CAP;
++        d->out_count--;
++    }
++    d->out_head = 0;
++}
++
++static void drain_frames(McDecoder* d) {
++    while (d->out_count < MC_OUT_CAP) {
++        AVFrame* f = av_frame_alloc();
++        if (!f) break;
++        int r = avcodec_receive_frame(d->ctx, f);
++        if (r == 0) {
++            d->out_q[(d->out_head + d->out_count) % MC_OUT_CAP] = f;
++            d->out_count++;
++        } else {
++            av_frame_free(&f);
++            if (r == AVERROR_EOF) {
++                d->reached_eof = true;
++            }
++            break;
++        }
++    }
++}
++
++static jlong JNICALL mc_create(JNIEnv* env, jclass cls, jstring jmime) {
++    (void)cls;
++    if (!jmime) return 0;
++    const char* mime = (*env)->GetStringUTFChars(env, jmime, NULL);
++    if (!mime) return 0;
++    enum AVCodecID id = AV_CODEC_ID_NONE;
++    if (!strcmp(mime, "video/avc")) id = AV_CODEC_ID_H264;
++    else if (!strcmp(mime, "video/x-vnd.on2.vp8")) id = AV_CODEC_ID_VP8;
++    else if (!strcmp(mime, "video/x-vnd.on2.vp9")) id = AV_CODEC_ID_VP9;
++    (*env)->ReleaseStringUTFChars(env, jmime, mime);
++    if (id == AV_CODEC_ID_NONE) return 0;
++
++    const AVCodec* codec = avcodec_find_decoder(id);
++    if (!codec) return 0;
++
++    McDecoder* d = calloc(1, sizeof *d);
++    if (!d) return 0;
++    d->ctx = avcodec_alloc_context3(codec);
++    d->pkt = av_packet_alloc();
++    if (!d->ctx || !d->pkt) goto fail;
++    d->ctx->thread_count = 4;
++    if (avcodec_open2(d->ctx, codec, NULL) < 0) goto fail;
++    return (jlong)(uintptr_t)d;
++
++fail:
++    if (d->pkt) av_packet_free(&d->pkt);
++    if (d->ctx) avcodec_free_context(&d->ctx);
++    free(d);
++    return 0;
++}
++
++static void JNICALL mc_destroy(JNIEnv* env, jclass cls, jlong handle) {
++    (void)env;
++    (void)cls;
++    McDecoder* d = (McDecoder*)(uintptr_t)handle;
++    if (!d) return;
++    fprintf(stderr, "snx-media: destroy (pkts_in=%d, frames_out=%d, eof=%d)\n",
++            d->pkts_in, d->frames_out, (int)d->reached_eof);
++    clear_out_queue(d);
++    if (d->sws) sws_freeContext(d->sws);
++    if (d->pkt) av_packet_free(&d->pkt);
++    if (d->ctx) avcodec_free_context(&d->ctx);
++    free(d);
++}
++
++static void JNICALL mc_flush(JNIEnv* env, jclass cls, jlong handle) {
++    (void)env;
++    (void)cls;
++    McDecoder* d = (McDecoder*)(uintptr_t)handle;
++    if (d && d->ctx) {
++        clear_out_queue(d);
++        avcodec_flush_buffers(d->ctx);
++        d->sent_eos = false;
++        d->reached_eof = false;
++    }
++}
++
++static jint JNICALL mc_send_packet(JNIEnv* env, jclass cls, jlong handle, jobject jbuf, jint offset, jint size,
++                                   jlong pts_us, jint flags) {
++    (void)cls;
++    McDecoder* d = (McDecoder*)(uintptr_t)handle;
++    if (!d || !d->ctx) return -1;
++
++    drain_frames(d);
++
++    /* BUFFER_FLAG_END_OF_STREAM = 4 */
++    if ((flags & 4) && size <= 0) {
++        if (!d->sent_eos) {
++            d->sent_eos = true;
++            avcodec_send_packet(d->ctx, NULL);
++            fprintf(stderr, "snx-media: EOS sent (pkts_in=%d, queued_out=%d)\n", d->pkts_in, d->out_count);
++        }
++        drain_frames(d);
++        return 0;
++    }
++
++    if (!jbuf || offset < 0 || size < 0) return -1;
++    const uint8_t* src = (const uint8_t*)(*env)->GetDirectBufferAddress(env, jbuf);
++    jlong cap = (*env)->GetDirectBufferCapacity(env, jbuf);
++    if (!src || (jlong)offset + (jlong)size > cap) return -1;
++
++    av_packet_unref(d->pkt);
++    if (av_new_packet(d->pkt, size) < 0) return -1;
++    if (size > 0) memcpy(d->pkt->data, src + offset, (size_t)size);
++    d->pkt->pts = pts_us;
++    d->pkt->dts = pts_us;
++
++    int r = avcodec_send_packet(d->ctx, d->pkt);
++    if (r == AVERROR(EAGAIN)) {
++        drain_frames(d);
++        r = avcodec_send_packet(d->ctx, d->pkt);
++    }
++    av_packet_unref(d->pkt);
++
++    if (r == 0) {
++        d->pkts_in++;
++        if (d->pkts_in == 1) {
++            fprintf(stderr, "snx-media: first pkt accepted (size=%d, pts=%lld, flags=%d)\n",
++                    (int)size, (long long)pts_us, (int)flags);
++        }
++        drain_frames(d);
++        if (flags & 4) {
++            d->sent_eos = true;
++            avcodec_send_packet(d->ctx, NULL);
++            drain_frames(d);
++            fprintf(stderr, "snx-media: EOS+pkt sent (pkts_in=%d, queued_out=%d)\n", d->pkts_in, d->out_count);
++        }
++        return (d->out_count >= MC_OUT_CAP - 4) ? 1 : 0;
++    }
++    fprintf(stderr, "snx-media: avcodec_send_packet err=%d (size=%d, flags=%d, queued_out=%d)\n",
++            r, (int)size, (int)flags, d->out_count);
++    return (r == AVERROR(EAGAIN)) ? 1 : -1;
++}
++
++static void copy_plane(uint8_t* dst, int dst_stride, const uint8_t* src, int src_stride, int width, int height) {
++    for (int y = 0; y < height; ++y) {
++        memcpy(dst + (size_t)y * (size_t)dst_stride, src + (size_t)y * (size_t)src_stride, (size_t)width);
++    }
++}
++
++static jint JNICALL mc_receive_frame(JNIEnv* env, jclass cls, jlong handle, jobject jy, jobject ju, jobject jv,
++                                     jlongArray jmeta) {
++    (void)cls;
++    McDecoder* d = (McDecoder*)(uintptr_t)handle;
++    if (!d || !d->ctx) return -1;
++
++    drain_frames(d);
++    if (d->out_count == 0) {
++        if (d->reached_eof) {
++            fprintf(stderr, "snx-media: returning EOS to MediaCodec (frames_out=%d)\n", d->frames_out);
++            return 2;
++        }
++        return 0;
++    }
++
++    AVFrame* f = d->out_q[d->out_head];
++    d->out_q[d->out_head] = NULL;
++    d->out_head = (d->out_head + 1) % MC_OUT_CAP;
++    d->out_count--;
++
++    int w = f->width;
++    int h = f->height;
++    int cw = w / 2;
++    int ch = h / 2;
++    int64_t pts = f->pts != AV_NOPTS_VALUE ? f->pts : f->best_effort_timestamp;
++    if (pts == AV_NOPTS_VALUE) pts = 0;
++
++    uint8_t* dst_y = jy ? (uint8_t*)(*env)->GetDirectBufferAddress(env, jy) : NULL;
++    uint8_t* dst_u = ju ? (uint8_t*)(*env)->GetDirectBufferAddress(env, ju) : NULL;
++    uint8_t* dst_v = jv ? (uint8_t*)(*env)->GetDirectBufferAddress(env, jv) : NULL;
++    jlong cap_y = jy ? (*env)->GetDirectBufferCapacity(env, jy) : 0;
++    jlong cap_u = ju ? (*env)->GetDirectBufferCapacity(env, ju) : 0;
++    jlong cap_v = jv ? (*env)->GetDirectBufferCapacity(env, jv) : 0;
++
++    if (dst_y && dst_u && dst_v && cap_y >= (jlong)w * h && cap_u >= (jlong)cw * ch && cap_v >= (jlong)cw * ch) {
++        if (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P) {
++            copy_plane(dst_y, w, f->data[0], f->linesize[0], w, h);
++            copy_plane(dst_u, cw, f->data[1], f->linesize[1], cw, ch);
++            copy_plane(dst_v, cw, f->data[2], f->linesize[2], cw, ch);
++        } else {
++            if (!d->sws || d->sws_w != w || d->sws_h != h || d->sws_fmt != f->format) {
++                if (d->sws) sws_freeContext(d->sws);
++                d->sws = sws_getContext(w, h, (enum AVPixelFormat)f->format, w, h, AV_PIX_FMT_YUV420P,
++                                        SWS_BILINEAR, NULL, NULL, NULL);
++                d->sws_w = w;
++                d->sws_h = h;
++                d->sws_fmt = f->format;
++            }
++            if (d->sws) {
++                uint8_t* dst_planes[4] = {dst_y, dst_u, dst_v, NULL};
++                int dst_lines[4] = {w, cw, cw, 0};
++                sws_scale(d->sws, (const uint8_t* const*)f->data, f->linesize, 0, h, dst_planes, dst_lines);
++            }
++        }
++    }
++
++    if (jmeta) {
++        jlong meta[3] = {w, h, pts};
++        (*env)->SetLongArrayRegion(env, jmeta, 0, 3, meta);
++    }
++    d->frames_out++;
++    if (d->frames_out == 1) {
++        fprintf(stderr, "snx-media: first frame decoded (%dx%d fmt=%d pts=%lld)\n", w, h, f->format, (long long)pts);
++    }
++    av_frame_free(&f);
++    return 1;
++}
++
++bool android_mediacodec_register(JNIEnv* env) {
++    static const JNINativeMethod methods[] = {
++        {(char*)"nativeCreate", (char*)"(Ljava/lang/String;)J", (void*)mc_create},
++        {(char*)"nativeDestroy", (char*)"(J)V", (void*)mc_destroy},
++        {(char*)"nativeFlush", (char*)"(J)V", (void*)mc_flush},
++        {(char*)"nativeSendPacket", (char*)"(JLjava/nio/ByteBuffer;IIJI)I", (void*)mc_send_packet},
++        {(char*)"nativeReceiveFrame", (char*)"(JLjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;[J)I",
++         (void*)mc_receive_frame},
++    };
++    return android_jvm_register(env, "android/media/MediaCodec", methods, (int)(sizeof methods / sizeof *methods));
++}
+diff --git a/src/android/runtime/mediacodec_jni.h b/src/android/runtime/mediacodec_jni.h
+new file mode 100644
+index 0000000..70bdbea
+--- /dev/null
++++ b/src/android/runtime/mediacodec_jni.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++#ifndef SNX_ANDROID_RUNTIME_MEDIACODEC_JNI_H
++#define SNX_ANDROID_RUNTIME_MEDIACODEC_JNI_H
++#include <jni.h>
++#include <stdbool.h>
++
++bool android_mediacodec_register(JNIEnv* env);
++#endif
+diff --git a/src/common/cpu/recompiler/library.c b/src/common/cpu/recompiler/library.c
+index d5f4580..664c0fc 100644
+--- a/src/common/cpu/recompiler/library.c
++++ b/src/common/cpu/recompiler/library.c
+@@ -839,6 +839,9 @@ static char* cache_path_of(struct snx_recompiler* r, SnxCodegen* codegen, const
+             key_u64(&k, (uint64_t)word << 1 | f->leaders[j]);
+         }
+     }
++#if defined(__powerpc64__) || (defined(__x86_64__) && !defined(_WIN32))
++#define SNX_USE_ARENA_LOAD 1
++#endif
+     snprintf(name, sizeof(name), "%016llx%016llx.%s", (unsigned long long)k.a, (unsigned long long)k.b,
+ #ifdef _WIN32
+              "dll"
+@@ -846,6 +849,8 @@ static char* cache_path_of(struct snx_recompiler* r, SnxCodegen* codegen, const
+              "be.objs" /* the module's objects (arena_load), in the byte order they were made for */
+ #elif defined(__powerpc64__)
+              "le.objs"
++#elif defined(SNX_USE_ARENA_LOAD)
++             "x64.objs"
+ #else
+              "so"
+ #endif
+@@ -855,7 +860,7 @@ static char* cache_path_of(struct snx_recompiler* r, SnxCodegen* codegen, const
+ static char* cache_path(struct snx_recompiler* r, SnxCodegen* codegen) {
+     return cache_path_of(r, codegen, snx_native_code());
+ }
+-#if !defined(__powerpc64__) /* (load_cached_objects there) */
++#if !defined(SNX_USE_ARENA_LOAD) /* (load_cached_objects there) */
+ /* the cached module at path, loaded; nonzero when there is none or it can't be loaded (then it is made again) */
+ static int load_cached(struct snx_recompiler* r, struct snx_recompiled* m, const char* path) {
+     size_t size = 0;
+@@ -888,7 +893,7 @@ static void save_cached(const char* path, const unsigned char* data, size_t size
+     free(temporary);
+ }
+ 
+-#if defined(__powerpc64__)
++#if defined(SNX_USE_ARENA_LOAD)
+ /* The module's objects (its descriptor and units, not the runtime library), loaded into the recompiler's arena: made
+    with the runtime library first when there is none. The objects' globals stay the module's (each one's descriptor
+    has the same name) */
+@@ -955,7 +960,7 @@ static int recompile_native(struct snx_recompiler* r, struct snx_recompiled* m,
+     }
+     if (r->cache && r->x64) { /* LLVM alone's modules, the tests' reference, are not kept */
+         cached = cache_path(r, codegen);
+-#if defined(__powerpc64__)
++#if defined(SNX_USE_ARENA_LOAD)
+         if (!load_cached_objects(r, m, cached)) {
+ #else
+         if (!load_cached(r, m, cached)) {
+@@ -1056,7 +1061,7 @@ static int recompile_native(struct snx_recompiler* r, struct snx_recompiled* m,
+     }
+     const char* exports[1];
+     exports[0] = DESCRIPTOR_SYMBOL;
+-#if defined(__powerpc64__)
++#if defined(SNX_USE_ARENA_LOAD)
+     /* into the arena instead of a module file of its own (arena_load): the cache keeps the objects */
+     (void)exports;
+     if (arena_load(r, m, inputs + 1, n - 1)) goto done;
+diff --git a/src/common/gpu/gl/gl_program.c b/src/common/gpu/gl/gl_program.c
+index ca46c9f..882dfcb 100644
+--- a/src/common/gpu/gl/gl_program.c
++++ b/src/common/gpu/gl/gl_program.c
+@@ -1107,11 +1107,15 @@ static int program_arrays(uint32_t name, Link* l) {
+     pl = (int32_t*)(base + offsets[2]);
+     if (l->uniform_count) memcpy(pu, l->uniforms, l->uniform_count * sizeof *pu);
+     p->uniform_count = l->uniform_count;
+-    for (uint32_t i = 0; i < p->uniform_count; ++i) {
+-        SnxGlUniform* u = &pu[i];
+-        if (u->block >= 0) continue;
+-        u->location = (int32_t)loc;
+-        for (uint32_t k = 0; k < u->count; ++k) pl[loc++] = (int32_t)(i * 65536 + k);
++    /* Assign sampler uniform locations first (0, 1, 2, ...) so samplers always get low locations (< 32). */
++    for (int pass = 0; pass < 2; ++pass) {
++        for (uint32_t i = 0; i < p->uniform_count; ++i) {
++            SnxGlUniform* u = &pu[i];
++            if (u->block >= 0) continue;
++            if ((pass == 0) != (u->sampler >= 0)) continue;
++            u->location = (int32_t)loc;
++            for (uint32_t k = 0; k < u->count; ++k) pl[loc++] = (int32_t)(i * 65536 + k);
++        }
+     }
+     p->location_count = loc;
+     if (l->input_count) memcpy(base + offsets[4], l->inputs, l->input_count * sizeof(SnxGlInput));

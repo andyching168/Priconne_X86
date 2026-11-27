@@ -1,0 +1,32 @@
+# Proprietary game packages and extracted assets (NEVER commit)
+*.xapk
+*.apk
+*.apks
+*.obb
+*.unity3d
+*.usm
+*.acb
+*.awb
+*.db
+
+# Local workspace, build artifacts, caches, logs, and screenshots
+work/
+build/
+build-android/
+snx_data/
+sandbox_shots/
+*.log
+*.ppm
+*.png
+*.jpg
+*.jpeg
+*.so
+*.so.*
+*.jar
+*.objs
+*.class
+jdk-*/
+ScarletNX/
+__pycache__/
+*.pyc
+.DS_Store
