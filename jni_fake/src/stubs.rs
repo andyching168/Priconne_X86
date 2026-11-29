@@ -486,6 +486,26 @@ pub fn register_classes(reg: &mut ClassRegistry) {
     reg.register(
         ClassBuilder::new("jp/co/cygames/iabplugin/IABPlugin")
             .method("<init>", "()V", noop_void)
+            .method("instance", "()Ljp/co/cygames/iabplugin/IABPlugin;", |_, this, _| {
+                Ok(JniRet::Object(this))
+            })
+            .method("useDebugLog", "(Z)V", noop_void)
+            .method(
+                "init",
+                "(Ljava/lang/String;ZLjp/co/cygames/iabplugin/InitializeCallback;)V",
+                |rt, _, args| {
+                    let cb = args.get(2).map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
+                    if cb != NULL_HANDLE {
+                        let code = rt.new_instance(
+                            "java/lang/Integer",
+                            crate::android::system::BoxedInt(3),
+                        );
+                        let msg = rt.new_string("Billing unavailable");
+                        let _ = crate::reflect::invoke_proxy(rt, cb, "onError", &[code, msg]);
+                    }
+                    Ok(JniRet::Void)
+                },
+            )
             .method(
                 "initialize",
                 "(Landroid/app/Activity;Ljp/co/cygames/iabplugin/InitializeCallback;)V",
@@ -501,6 +521,8 @@ pub fn register_classes(reg: &mut ClassRegistry) {
 
     reg.register(
         ClassBuilder::new("jp/co/cygames/iabplugin/InitializeCallback")
+            .method("onSuccess", "()V", noop_void)
+            .method("onError", "(ILjava/lang/String;)V", noop_void)
             .method("onInitializeFinished", "(Z)V", noop_void)
             .build(),
     );
