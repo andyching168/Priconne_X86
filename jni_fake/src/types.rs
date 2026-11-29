@@ -660,6 +660,8 @@ pub struct JniFakeCallbacks {
     >,
     pub mc_release_frame: Option<extern "C" fn(*mut c_void, i32)>,
     pub mc_destroy: Option<extern "C" fn(*mut c_void)>,
+    pub read_asset: Option<extern "C" fn(*const c_char, *mut usize) -> *mut u8>,
+    pub free_asset: Option<extern "C" fn(*mut u8)>,
 }
 
 /// Shared key-value store for static mutable fields or singleton handles.

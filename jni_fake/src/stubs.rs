@@ -223,6 +223,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
     reg.register(
         ClassBuilder::new("jp/co/cygames/timenativeplugin/TimeNativePlugin")
             .method("<init>", "()V", noop_void)
+            .static_method("_GetDeviceOperatingTime", "()J", time_elapsed_realtime_ms)
             .static_method("getElapsedRealtime", "()J", time_elapsed_realtime_ms)
             .static_method("GetElapsedRealtime", "()J", time_elapsed_realtime_ms)
             .method("getElapsedRealtime", "()J", time_elapsed_realtime_ms)
@@ -248,6 +249,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
             .static_method("getLocale", "()Ljava/lang/String;", np_locale)
             .static_method("getLanguage", "()Ljava/lang/String;", np_language)
             .static_method("getCountry", "()Ljava/lang/String;", np_country)
+            .static_method("getCountryCode", "()Ljava/lang/String;", np_country)
             .static_method("getTimezone", "()Ljava/lang/String;", np_timezone)
             .static_method("getTotalMemory", "()J", np_total_memory)
             .static_method("getAvailableMemory", "()J", np_avail_memory)

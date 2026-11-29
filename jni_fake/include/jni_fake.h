@@ -90,6 +90,9 @@ typedef struct JniFakeCallbacks {
     );
     void (*mc_release_frame)(void* decoder, int32_t frame_index);
     void (*mc_destroy)(void* decoder);
+    /* Optional APK asset reader (returns malloc'd buffer freed via free_asset) */
+    uint8_t* (*read_asset)(const char* asset_path, size_t* out_size);
+    void (*free_asset)(uint8_t* ptr);
 } JniFakeCallbacks;
 
 /* Lifecycle */

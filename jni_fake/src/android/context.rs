@@ -153,6 +153,16 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 |rt, _| Ok(JniRet::Object(rt.new_string("input"))),
                 None,
             )
+            .method(
+                "getContentResolver",
+                "()Landroid/content/ContentResolver;",
+                |rt, _, _| {
+                    let h = rt.get_or_init_singleton("android/content/ContentResolver", |r| {
+                        r.new_empty_instance("android/content/ContentResolver")
+                    });
+                    Ok(JniRet::Object(h))
+                },
+            )
             .method("getAssets", "()Landroid/content/res/AssetManager;", get_assets_impl)
             .method("getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;", |rt, _, args| {
                 // Align with ScarletNX's Context.java: external files live under <app_data>/files
@@ -314,6 +324,16 @@ pub fn register_classes(reg: &mut ClassRegistry) {
     reg.register(
         ClassBuilder::new("jp/co/cygames/activity/OverrideUnityActivity")
             .super_class("android/app/Activity")
+            .method(
+                "getContentResolver",
+                "()Landroid/content/ContentResolver;",
+                |rt, _, _| {
+                    let h = rt.get_or_init_singleton("android/content/ContentResolver", |r| {
+                        r.new_empty_instance("android/content/ContentResolver")
+                    });
+                    Ok(JniRet::Object(h))
+                },
+            )
             .method("getAssets", "()Landroid/content/res/AssetManager;", get_assets_impl)
             .build(),
     );
@@ -351,6 +371,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
     );
 
     // 7. android/content/res/AssetManager
+    reg.register(ClassBuilder::new("android/content/ContentResolver").build());
     reg.register(
         ClassBuilder::new("android/content/res/AssetManager")
             .method("open", "(Ljava/lang/String;)Ljava/io/InputStream;", |rt, _, args| {
@@ -358,7 +379,24 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                     .first()
                     .and_then(|a| rt.get_string(a.as_handle()))
                     .unwrap_or_default();
-                let data = read_asset_bytes(rt, &name);
+                let mut data = Vec::new();
+                if let Some(read_fn) = rt.callbacks().read_asset {
+                    if let Ok(cpath) = std::ffi::CString::new(name.as_str()) {
+                        let mut len: usize = 0;
+                        let ptr = read_fn(cpath.as_ptr(), &mut len);
+                        if !ptr.is_null() && len > 0 {
+                            data = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+                        }
+                        if !ptr.is_null() {
+                            if let Some(free_fn) = rt.callbacks().free_asset {
+                                free_fn(ptr);
+                            }
+                        }
+                    }
+                }
+                if data.is_empty() {
+                    data = read_asset_bytes(rt, &name);
+                }
                 let h = rt.new_instance("java/io/InputStream", InputStreamState { data, pos: 0 });
                 Ok(JniRet::Object(h))
             })
