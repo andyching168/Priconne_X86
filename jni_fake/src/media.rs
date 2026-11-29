@@ -42,6 +42,7 @@ struct MediaCodecState {
     width: i32,
     height: i32,
     format_changed_emitted: bool,
+    sent_eos: bool,
     started: bool,
     released: bool,
     input_buffers: Vec<Box<[u8]>>,
@@ -63,6 +64,7 @@ impl MediaCodecState {
             width: 1280,
             height: 720,
             format_changed_emitted: false,
+            sent_eos: false,
             started: false,
             released: false,
             input_buffers,
@@ -399,6 +401,9 @@ fn mc_dequeue_output_buffer(
 
     // Result tuple: (return_idx, Option<(total_size, pts_us)>)
     let outcome = rt.with_instance::<MediaCodecState, _>(this, |st| {
+        if st.sent_eos {
+            return (INFO_TRY_AGAIN_LATER, None);
+        }
         if !st.format_changed_emitted {
             st.format_changed_emitted = true;
             return (INFO_OUTPUT_FORMAT_CHANGED, None);
@@ -438,6 +443,9 @@ fn mc_dequeue_output_buffer(
         }
 
         let total_size = sizes[0].max(0) + sizes[1].max(0) + sizes[2].max(0);
+        if total_size == 0 {
+            st.sent_eos = true;
+        }
         st.output_frames.insert(
             idx,
             OutputFrameSlot {
@@ -460,6 +468,7 @@ fn mc_dequeue_output_buffer(
                 bi.offset = 0;
                 bi.size = total_size;
                 bi.presentation_time_us = pts_us;
+                bi.flags = if total_size == 0 { 4 } else { 0 };
             });
         }
     }
