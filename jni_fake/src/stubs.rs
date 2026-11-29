@@ -484,7 +484,35 @@ pub fn register_classes(reg: &mut ClassRegistry) {
     );
 
     reg.register(
+        ClassBuilder::new("jp/co/cygames/iabplugin/IABPlugin$Companion")
+            .method("create", "(Landroid/app/Activity;)V", noop_void)
+            .method(
+                "getInstance",
+                "()Ljp/co/cygames/iabplugin/IABPlugin;",
+                |rt, _, _| {
+                    let h = rt.get_or_init_singleton("jp/co/cygames/iabplugin/IABPlugin", |r| {
+                        r.new_empty_instance("jp/co/cygames/iabplugin/IABPlugin")
+                    });
+                    Ok(JniRet::Object(h))
+                },
+            )
+            .build(),
+    );
+
+    reg.register(
         ClassBuilder::new("jp/co/cygames/iabplugin/IABPlugin")
+            .static_field(
+                "Companion",
+                "Ljp/co/cygames/iabplugin/IABPlugin$Companion;",
+                |rt, _| {
+                    let h = rt.get_or_init_singleton(
+                        "jp/co/cygames/iabplugin/IABPlugin$Companion",
+                        |r| r.new_empty_instance("jp/co/cygames/iabplugin/IABPlugin$Companion"),
+                    );
+                    Ok(JniRet::Object(h))
+                },
+                None,
+            )
             .method("<init>", "()V", noop_void)
             .method("instance", "()Ljp/co/cygames/iabplugin/IABPlugin;", |_, this, _| {
                 Ok(JniRet::Object(this))
@@ -515,6 +543,50 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 },
             )
             .method(
+                "queryPurchases",
+                "(Ljp/co/cygames/iabplugin/PurchaseCallback;)V",
+                |rt, _, args| {
+                    let cb = args.first().map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
+                    if cb != NULL_HANDLE {
+                        let cb_ref = rt.objects.new_global_ref(cb);
+                        let empty = rt.objects.new_global_ref(rt.new_string("[]"));
+                        let _ = std::thread::Builder::new()
+                            .name("iab_qp".to_string())
+                            .stack_size(4 * 1024 * 1024)
+                            .spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(50));
+                                let rt = crate::global_runtime();
+                                let _ = crate::reflect::invoke_proxy(rt, cb_ref, "onSuccess", &[empty]);
+                            });
+                    }
+                    Ok(JniRet::Void)
+                },
+            )
+            .method(
+                "queryInventory",
+                "([Ljava/lang/String;Ljp/co/cygames/iabplugin/QueryInventoryCallback;)V",
+                |rt, _, args| {
+                    let cb = args.get(1).map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
+                    if cb != NULL_HANDLE {
+                        let cb_ref = rt.objects.new_global_ref(cb);
+                        let code = rt.objects.new_global_ref(rt.new_instance(
+                            "java/lang/Integer",
+                            crate::android::system::BoxedInt(3),
+                        ));
+                        let msg = rt.objects.new_global_ref(rt.new_string("Billing unavailable"));
+                        let _ = std::thread::Builder::new()
+                            .name("iab_qi".to_string())
+                            .stack_size(4 * 1024 * 1024)
+                            .spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(50));
+                                let rt = crate::global_runtime();
+                                let _ = crate::reflect::invoke_proxy(rt, cb_ref, "onError", &[code, msg]);
+                            });
+                    }
+                    Ok(JniRet::Void)
+                },
+            )
+            .method(
                 "initialize",
                 "(Landroid/app/Activity;Ljp/co/cygames/iabplugin/InitializeCallback;)V",
                 noop_void,
@@ -524,6 +596,21 @@ pub fn register_classes(reg: &mut ClassRegistry) {
             .method("queryInventory", "()V", noop_void)
             .method("purchase", "(Ljava/lang/String;)V", noop_void)
             .method("consume", "(Ljava/lang/String;)V", noop_void)
+            .build(),
+    );
+
+    reg.register(
+        ClassBuilder::new("jp/co/cygames/iabplugin/PurchaseCallback")
+            .method("onSuccess", "(Ljava/lang/String;)V", noop_void)
+            .method("onError", "(ILjava/lang/String;)V", noop_void)
+            .method("onCancel", "()V", noop_void)
+            .build(),
+    );
+
+    reg.register(
+        ClassBuilder::new("jp/co/cygames/iabplugin/QueryInventoryCallback")
+            .method("onSuccess", "(Ljava/lang/String;)V", noop_void)
+            .method("onError", "(ILjava/lang/String;)V", noop_void)
             .build(),
     );
 

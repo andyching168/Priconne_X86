@@ -352,7 +352,12 @@ fn wv_init_impl(rt: &JniRuntime, this: JHandle, game_object: String, ua: String)
             if let Ok(mut guard) = st.stream.lock() {
                 *guard = Some(stream);
             }
-            st.send_json_line(&format_cmd_create(vid, w, h, &ua));
+            let effective_ua = if ua.is_empty() {
+                "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
+            } else {
+                ua.as_str()
+            };
+            st.send_json_line(&format_cmd_create(vid, w, h, effective_ua));
         }
     });
 }
@@ -420,6 +425,7 @@ fn wv_load_url(rt: &JniRuntime, this: JHandle, args: &[JniArg]) -> JniResult<Jni
         .and_then(|a| rt.get_string(a.as_handle()))
         .unwrap_or_else(|| "about:blank".to_string());
     with_or_init_instance::<WebViewState, _>(rt, this, |st| {
+        eprintln!("[jni_fake/wv] LoadURL({}) headers={:?}", url, st.headers);
         let cmd = format_cmd_load_url(st.vid, &url, &st.headers);
         st.send_json_line(&cmd);
     });
