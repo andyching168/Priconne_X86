@@ -521,11 +521,25 @@ pub fn register_classes(reg: &mut ClassRegistry) {
             .method(
                 "init",
                 "(Ljava/lang/String;ZLjp/co/cygames/iabplugin/InitializeCallback;)V",
-                |_, _, _| {
-                    Err(JniException::new(
-                        "java/lang/UnsupportedOperationException",
-                        "Google Play Billing unavailable",
-                    ))
+                |rt, _, args| {
+                    let use_send_message = args.get(1).map(|a| a.as_bool()).unwrap_or(false);
+                    let cb = args.get(2).map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
+                    eprintln!("[jni_fake/IAB] init(useSendMessage={use_send_message}, cb=0x{cb:x})");
+                    if use_send_message {
+                        crate::unity::post_main_thread_send_message(
+                            "IABManager",
+                            "BillingNotSupported",
+                            "[3]Billing unavailable",
+                        );
+                    } else if cb != NULL_HANDLE {
+                        let code = rt.new_instance(
+                            "java/lang/Integer",
+                            crate::android::system::BoxedInt(3),
+                        );
+                        let msg = rt.new_string("Billing unavailable");
+                        crate::unity::post_main_thread_proxy_cb(rt, cb, "onError", vec![code, msg]);
+                    }
+                    Ok(JniRet::Void)
                 },
             )
             .method(

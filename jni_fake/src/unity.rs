@@ -662,7 +662,24 @@ pub fn post_main_thread_proxy_cb(
     }
 }
 
+static MAIN_THREAD_MESSAGES: OnceLock<Mutex<VecDeque<(String, String, String)>>> = OnceLock::new();
+
+/// Queue a `UnityPlayer.UnitySendMessage(go, method, msg)` for the next main-thread tick.
+pub fn post_main_thread_send_message(go: &str, method: &str, msg: &str) {
+    let q = MAIN_THREAD_MESSAGES.get_or_init(|| Mutex::new(VecDeque::new()));
+    if let Ok(mut g) = q.lock() {
+        g.push_back((go.to_string(), method.to_string(), msg.to_string()));
+    }
+}
+
 pub fn render_frame(rt: &JniRuntime) -> bool {
+    if let Some(q) = MAIN_THREAD_MESSAGES.get() {
+        let items: Vec<_> = q.lock().map(|mut g| g.drain(..).collect()).unwrap_or_default();
+        for (go, m, msg) in items {
+            eprintln!("[jni_fake/unity] UnitySendMessage({go}, {m}, {msg})");
+            send_message(rt, &go, &m, &msg);
+        }
+    }
     if let Some(q) = MAIN_THREAD_PROXY_CBS.get() {
         let items: Vec<_> = q.lock().map(|mut g| g.drain(..).collect()).unwrap_or_default();
         for (proxy, method, args) in items {
