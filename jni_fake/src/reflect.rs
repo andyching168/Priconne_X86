@@ -3,7 +3,25 @@
 use crate::registry::ClassRegistry;
 use crate::types::*;
 use crate::JniRuntime;
+use std::collections::HashSet;
 use std::ffi::{c_int, c_void, CString};
+use std::sync::{Mutex, OnceLock};
+
+static REFLECTION_PROXIES: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
+
+fn mark_reflection_proxy(gc_handle: i64) {
+    if let Ok(mut set) = REFLECTION_PROXIES.get_or_init(|| Mutex::new(HashSet::new())).lock() {
+        set.insert(gc_handle);
+    }
+}
+
+fn is_reflection_proxy(gc_handle: i64) -> bool {
+    REFLECTION_PROXIES
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|set| set.contains(&gc_handle))
+        .unwrap_or(false)
+}
 
 /// State carried by `ReflectionHelper.createInvocationError(JZ)`.
 #[derive(Debug, Clone)]
@@ -289,6 +307,7 @@ fn rh_new_proxy_instance_single(
     if let Some(name) = extract_class_name(rt, iface_handle) {
         ifaces.push(name);
     }
+    mark_reflection_proxy(gc_handle);
     let h = rt.objects.alloc_local(JObjectData::Proxy {
         gc_handle,
         ifaces,
@@ -305,6 +324,7 @@ fn rh_new_proxy_instance_multi(
     let gc_handle = args.get(1).map(|a| a.as_long()).unwrap_or(0);
     let ifaces_handle = args.get(2).map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
     let ifaces = extract_class_names_from_array(rt, ifaces_handle);
+    mark_reflection_proxy(gc_handle);
     let h = rt.objects.alloc_local(JObjectData::Proxy {
         gc_handle,
         ifaces,
@@ -505,10 +525,11 @@ pub fn invoke_proxy(
     let env = crate::vm::get_jni_env_ptr();
     let args_array = rt.new_object_array("java/lang/Object", args.to_vec());
 
-    // 1. Prefer JNIBridge.invoke(JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;
+    // 1. Dispatch JNIBridge proxies to JNIBridge.invoke (skip for ReflectionHelper AndroidJavaProxy!)
     const JNIBRIDGE_SIG: &str =
         "(JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;";
-    if let Some(fn_ptr) = rt.lookup_native("bitter/jnibridge/JNIBridge", "invoke", JNIBRIDGE_SIG) {
+    if !is_reflection_proxy(gc_handle) {
+        if let Some(fn_ptr) = rt.lookup_native("bitter/jnibridge/JNIBridge", "invoke", JNIBRIDGE_SIG) {
         let (iface_name, resolved_sig) = {
             let reg = rt.registry.read().unwrap();
             ifaces
@@ -563,6 +584,7 @@ pub fn invoke_proxy(
             return Ok(unsafe { jobject_to_handle(ret.l) });
         }
         return Ok(NULL_HANDLE);
+    }
     }
 
     // 2. Fallback to ReflectionHelper.nativeProxyInvoke(JLjava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;
