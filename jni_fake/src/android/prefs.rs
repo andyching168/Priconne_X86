@@ -36,11 +36,17 @@ impl PrefsStore {
             })
             .collect();
         let file_name = if safe_name.is_empty() {
-            "default.kv".to_string()
+            "default.xml".to_string()
         } else {
-            format!("{safe_name}.kv")
+            format!("{safe_name}.xml")
         };
-        let path = data_dir.join("shared_prefs").join(file_name);
+        // Standard Android layout: <app_data>/shared_prefs/<name>.xml (sibling of <app_data>/files)
+        let base_dir = if data_dir.file_name().and_then(|n| n.to_str()) == Some("files") {
+            data_dir.parent().unwrap_or(data_dir)
+        } else {
+            data_dir
+        };
+        let path = base_dir.join("shared_prefs").join(file_name);
         let mut store = Self {
             path,
             entries: HashMap::new(),
@@ -55,29 +61,34 @@ impl PrefsStore {
         };
         self.entries.clear();
         for line in contents.lines() {
-            if line.is_empty() {
-                continue;
-            }
-            let mut parts = line.splitn(3, '\t');
-            let Some(tag) = parts.next() else { continue };
-            let Some(raw_key) = parts.next() else { continue };
-            let Some(raw_val) = parts.next() else { continue };
-            let key = unescape(raw_key);
-            let val_str = unescape(raw_val);
-            match tag {
-                "S" => {
-                    self.entries.insert(key, PrefValue::String(val_str));
-                }
-                "I" => {
-                    if let Ok(v) = val_str.parse::<i32>() {
-                        self.entries.insert(key, PrefValue::Int(v));
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("<string ") {
+                if let Some((key, after_key)) = parse_xml_attr(rest, "name") {
+                    if let Some(gt) = after_key.find('>') {
+                        let body = &after_key[gt + 1..];
+                        if let Some(end) = body.rfind("</string>") {
+                            let val = xml_unescape(&body[..end]);
+                            self.entries.insert(xml_unescape(&key), PrefValue::String(val));
+                        }
                     }
                 }
-                "B" => {
-                    let b = val_str == "1" || val_str == "true";
-                    self.entries.insert(key, PrefValue::Bool(b));
+            } else if let Some(rest) = trimmed.strip_prefix("<int ") {
+                if let (Some((key, _)), Some((val, _))) = (
+                    parse_xml_attr(rest, "name"),
+                    parse_xml_attr(rest, "value"),
+                ) {
+                    if let Ok(v) = val.parse::<i32>() {
+                        self.entries.insert(xml_unescape(&key), PrefValue::Int(v));
+                    }
                 }
-                _ => {}
+            } else if let Some(rest) = trimmed.strip_prefix("<boolean ") {
+                if let (Some((key, _)), Some((val, _))) = (
+                    parse_xml_attr(rest, "name"),
+                    parse_xml_attr(rest, "value"),
+                ) {
+                    let b = val == "true" || val == "1";
+                    self.entries.insert(xml_unescape(&key), PrefValue::Bool(b));
+                }
             }
         }
     }
@@ -88,33 +99,34 @@ impl PrefsStore {
         }
         let mut keys: Vec<&String> = self.entries.keys().collect();
         keys.sort();
-        let mut out = String::new();
+        let mut out = String::from("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n");
         for k in keys {
-            let ek = escape(k);
+            let ek = xml_escape(k);
             match &self.entries[k] {
                 PrefValue::String(s) => {
-                    out.push_str("S\t");
+                    out.push_str("    <string name=\"");
                     out.push_str(&ek);
-                    out.push('\t');
-                    out.push_str(&escape(s));
-                    out.push('\n');
+                    out.push_str("\">");
+                    out.push_str(&xml_escape(s));
+                    out.push_str("</string>\n");
                 }
                 PrefValue::Int(i) => {
-                    out.push_str("I\t");
+                    out.push_str("    <int name=\"");
                     out.push_str(&ek);
-                    out.push('\t');
+                    out.push_str("\" value=\"");
                     out.push_str(&i.to_string());
-                    out.push('\n');
+                    out.push_str("\" />\n");
                 }
                 PrefValue::Bool(b) => {
-                    out.push_str("B\t");
+                    out.push_str("    <boolean name=\"");
                     out.push_str(&ek);
-                    out.push('\t');
-                    out.push_str(if *b { "1" } else { "0" });
-                    out.push('\n');
+                    out.push_str("\" value=\"");
+                    out.push_str(if *b { "true" } else { "false" });
+                    out.push_str("\" />\n");
                 }
             }
         }
+        out.push_str("</map>\n");
         fs::write(&self.path, out)
     }
 
@@ -158,41 +170,39 @@ impl PrefsStore {
     }
 }
 
-fn escape(s: &str) -> String {
+fn parse_xml_attr<'a>(s: &'a str, attr: &str) -> Option<(String, &'a str)> {
+    let pat = format!("{attr}=\"");
+    let start = s.find(&pat)? + pat.len();
+    let rest = &s[start..];
+    let end = rest.find('"')?;
+    Some((rest[..end].to_string(), &rest[end + 1..]))
+}
+
+fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
             c => out.push(c),
         }
     }
     out
 }
 
-fn unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.next() {
-                Some('\\') => out.push('\\'),
-                Some('n') => out.push('\n'),
-                Some('r') => out.push('\r'),
-                Some('t') => out.push('\t'),
-                Some(other) => {
-                    out.push('\\');
-                    out.push(other);
-                }
-                None => out.push('\\'),
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
+fn xml_unescape(s: &str) -> String {
+    s.replace("&#10;", "\n")
+        .replace("&#13;", "\r")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 struct SharedPrefsState {

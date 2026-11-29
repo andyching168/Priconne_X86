@@ -43,6 +43,7 @@ struct MediaCodecState {
     height: i32,
     format_changed_emitted: bool,
     sent_eos: bool,
+    input_backpressure: bool,
     started: bool,
     released: bool,
     input_buffers: Vec<Box<[u8]>>,
@@ -65,6 +66,7 @@ impl MediaCodecState {
             height: 720,
             format_changed_emitted: false,
             sent_eos: false,
+            input_backpressure: false,
             started: false,
             released: false,
             input_buffers,
@@ -334,6 +336,9 @@ fn mc_release(rt: &JniRuntime, this: JHandle, _args: &[JniArg]) -> JniResult<Jni
 fn mc_dequeue_input_buffer(rt: &JniRuntime, this: JHandle, _args: &[JniArg]) -> JniResult<JniRet> {
     let idx = rt
         .with_instance::<MediaCodecState, _>(this, |st| {
+            if st.input_backpressure {
+                return INFO_TRY_AGAIN_LATER;
+            }
             for (i, in_use) in st.input_in_use.iter_mut().enumerate() {
                 if !*in_use {
                     *in_use = true;
@@ -383,7 +388,10 @@ fn mc_queue_input_buffer(rt: &JniRuntime, this: JHandle, args: &[JniArg]) -> Jni
             let start = offset.min(buf.len());
             let end = start.saturating_add(size).min(buf.len());
             let slice = &buf[start..end];
-            let _ = cb(dec.0, slice.as_ptr(), slice.len(), pts_us, flags);
+            let rc = cb(dec.0, slice.as_ptr(), slice.len(), pts_us, flags);
+            if rc == 1 {
+                st.input_backpressure = true;
+            }
         }
         st.input_in_use[idx] = false;
     });
@@ -401,6 +409,7 @@ fn mc_dequeue_output_buffer(
 
     // Result tuple: (return_idx, Option<(total_size, pts_us)>)
     let outcome = rt.with_instance::<MediaCodecState, _>(this, |st| {
+        st.input_backpressure = false;
         if st.sent_eos {
             return (INFO_TRY_AGAIN_LATER, None);
         }

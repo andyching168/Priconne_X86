@@ -155,7 +155,8 @@ pub fn register_classes(reg: &mut ClassRegistry) {
             )
             .method("getAssets", "()Landroid/content/res/AssetManager;", get_assets_impl)
             .method("getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;", |rt, _, args| {
-                let base = rt.config().external_files_dir;
+                // Align with ScarletNX's Context.java: external files live under <app_data>/files
+                let base = rt.config().data_dir;
                 let sub = args.first().and_then(|a| rt.get_string(a.as_handle()));
                 let path = match sub {
                     Some(ref s) if !s.is_empty() => {
@@ -438,11 +439,11 @@ pub fn register_classes(reg: &mut ClassRegistry) {
     // 10. android/content/pm/PackageInfo
     reg.register(
         ClassBuilder::new("android/content/pm/PackageInfo")
-            .field("versionCode", "I", |_, _| Ok(JniRet::Int(1)), None)
+            .field("versionCode", "I", |_, _| Ok(JniRet::Int(600001)), None)
             .field(
                 "versionName",
                 "Ljava/lang/String;",
-                |rt, _| Ok(JniRet::Object(rt.new_string("1.0.0"))),
+                |rt, _| Ok(JniRet::Object(rt.new_string("6.0.1"))),
                 None,
             )
             .build(),
@@ -454,7 +455,37 @@ pub fn register_classes(reg: &mut ClassRegistry) {
             .field(
                 "splitPublicSourceDirs",
                 "[Ljava/lang/String;",
-                |_, _| Ok(JniRet::Object(NULL_HANDLE)),
+                |rt, _| {
+                    let apk_path = rt.config().apk_path;
+                    let mut splits: Vec<JHandle> = Vec::new();
+                    if let Some(app_dir) = Path::new(&apk_path).parent() {
+                        if let Ok(rd) = std::fs::read_dir(app_dir) {
+                            let mut paths: Vec<String> = rd
+                                .flatten()
+                                .map(|e| e.path())
+                                .filter(|p| {
+                                    p.is_file()
+                                        && p.file_name()
+                                            .and_then(|n| n.to_str())
+                                            .map(|n| n.starts_with("split_") && n.ends_with(".apk"))
+                                            .unwrap_or(false)
+                                })
+                                .map(|p| p.to_string_lossy().into_owned())
+                                .collect();
+                            paths.sort();
+                            for p in paths {
+                                splits.push(rt.new_string(p));
+                            }
+                        }
+                    }
+                    if splits.is_empty() {
+                        Ok(JniRet::Object(NULL_HANDLE))
+                    } else {
+                        Ok(JniRet::Object(
+                            rt.new_object_array("java/lang/String", splits),
+                        ))
+                    }
+                },
                 None,
             )
             .field("minSdkVersion", "I", |_, _| Ok(JniRet::Int(26)), None)
