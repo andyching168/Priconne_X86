@@ -385,14 +385,14 @@ impl LauncherApp {
         };
         let apps_dir = PathBuf::from(home).join(".local/share/applications");
         let _ = fs::create_dir_all(&apps_dir);
-        let desktop_file = apps_dir.join("priconne-x86.desktop");
+        let desktop_file = apps_dir.join("priconne-x86-launcher.desktop");
         let content = format!(
             "[Desktop Entry]\n\
              Type=Application\n\
              Name=Priconne X86 Launcher\n\
              Comment=Containerless Android x86_64 Runtime Launcher (ScarletNX)\n\
              Exec=\"{}\"\n\
-             Path=\"{}\"\n\
+             Path={}\n\
              Terminal=false\n\
              Categories=Game;\n",
             exe.display(),
