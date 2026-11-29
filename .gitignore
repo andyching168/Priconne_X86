@@ -13,6 +13,7 @@
 work/
 build/
 build-android/
+launcher/target/
 snx_data/
 sandbox_shots/
 *.log

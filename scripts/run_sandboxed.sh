@@ -93,7 +93,7 @@ cleanup() {
     [ -n "$WV_DIR" ] && rm -rf "$WV_DIR" 2>/dev/null || true
 }
 trap cleanup EXIT
-if [ "$IS_HEADLESS" -eq 0 ] && { [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ]; } && [ -f "$ROOT/scripts/webview_helper.py" ]; then
+if [ "${SNX_DISABLE_WEBVIEW:-0}" != "1" ] && [ "$IS_HEADLESS" -eq 0 ] && { [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ]; } && [ -f "$ROOT/scripts/webview_helper.py" ]; then
     WV_DIR="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/snx-wv-XXXXXX")"
     python3 "$ROOT/scripts/webview_helper.py" "$WV_DIR/webview.sock" &
     WV_PID=$!

@@ -1,0 +1,11 @@
+[package]
+name = "priconne-x86-launcher"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Native Rust GUI launcher for Priconne_X86 (ScarletNX containerless Android x86_64 runtime)"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

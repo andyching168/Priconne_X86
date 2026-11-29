@@ -56,7 +56,12 @@ Containerless ARM64-to-x86_64 static/on-demand recompilation compatibility layer
    ./scripts/setup_and_build.sh
    ```
 
-3. **Run with your own legally obtained APK / XAPK**:
+3. **Run with the native Rust GUI Launcher (recommended)**:
+   ```bash
+   cd launcher && cargo build --release
+   ./target/release/priconne-x86-launcher
+   ```
+   Or launch directly from the command line with your own legally obtained APK / XAPK:
    ```bash
    ./scripts/run_sandboxed.sh /path/to/your_app.xapk --jit-opt=0
    ```
@@ -66,6 +71,8 @@ Containerless ARM64-to-x86_64 static/on-demand recompilation compatibility layer
 ---
 
 ## Repository Structure / 專案結構
+
+- `launcher/` — Native Rust GUI launcher (`eframe` / `egui`, Wayland + X11, CJK font support, JIT cache manager, live log viewer, one-click `.desktop` shortcut).
 
 - `patches/scarletnx-priconne.patch` — Unified patchset against upstream ScarletNX commit `f105a00ce86a613e1e112bde9ae2fcbd2590915b`.
 - `scripts/setup_and_build.sh` — Reproducible build script (clones upstream ScarletNX, applies patch, builds Android runtime).
