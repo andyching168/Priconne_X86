@@ -524,20 +524,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 |rt, _, args| {
                     let cb = args.get(2).map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
                     if cb != NULL_HANDLE {
-                        let cb_ref = rt.objects.new_global_ref(cb);
-                        let code = rt.objects.new_global_ref(rt.new_instance(
-                            "java/lang/Integer",
-                            crate::android::system::BoxedInt(3),
-                        ));
-                        let msg = rt.objects.new_global_ref(rt.new_string("Billing unavailable"));
-                        let _ = std::thread::Builder::new()
-                            .name("iab_cb".to_string())
-                            .stack_size(4 * 1024 * 1024)
-                            .spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_millis(50));
-                                let rt = crate::global_runtime();
-                                let _ = crate::reflect::invoke_proxy(rt, cb_ref, "onError", &[code, msg]);
-                            });
+                        crate::unity::post_main_thread_proxy_cb(rt, cb, "onSuccess", vec![]);
                     }
                     Ok(JniRet::Void)
                 },
@@ -548,16 +535,8 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 |rt, _, args| {
                     let cb = args.first().map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
                     if cb != NULL_HANDLE {
-                        let cb_ref = rt.objects.new_global_ref(cb);
-                        let empty = rt.objects.new_global_ref(rt.new_string("[]"));
-                        let _ = std::thread::Builder::new()
-                            .name("iab_qp".to_string())
-                            .stack_size(4 * 1024 * 1024)
-                            .spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_millis(50));
-                                let rt = crate::global_runtime();
-                                let _ = crate::reflect::invoke_proxy(rt, cb_ref, "onSuccess", &[empty]);
-                            });
+                        let empty = rt.new_string("[]");
+                        crate::unity::post_main_thread_proxy_cb(rt, cb, "onSuccess", vec![empty]);
                     }
                     Ok(JniRet::Void)
                 },
@@ -568,20 +547,8 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 |rt, _, args| {
                     let cb = args.get(1).map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
                     if cb != NULL_HANDLE {
-                        let cb_ref = rt.objects.new_global_ref(cb);
-                        let code = rt.objects.new_global_ref(rt.new_instance(
-                            "java/lang/Integer",
-                            crate::android::system::BoxedInt(3),
-                        ));
-                        let msg = rt.objects.new_global_ref(rt.new_string("Billing unavailable"));
-                        let _ = std::thread::Builder::new()
-                            .name("iab_qi".to_string())
-                            .stack_size(4 * 1024 * 1024)
-                            .spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_millis(50));
-                                let rt = crate::global_runtime();
-                                let _ = crate::reflect::invoke_proxy(rt, cb_ref, "onError", &[code, msg]);
-                            });
+                        let empty = rt.new_string("[]");
+                        crate::unity::post_main_thread_proxy_cb(rt, cb, "onSuccess", vec![empty]);
                     }
                     Ok(JniRet::Void)
                 },

@@ -39,6 +39,8 @@ pub struct KeyEventState {
 static MAIN_THREAD_JOBS: OnceLock<Mutex<VecDeque<JHandle>>> = OnceLock::new();
 static FRAME_CALLBACKS: OnceLock<Mutex<VecDeque<JHandle>>> = OnceLock::new();
 static HANDLER_MESSAGES: OnceLock<Mutex<VecDeque<(JHandle, JHandle)>>> = OnceLock::new();
+static MAIN_THREAD_PROXY_CBS: OnceLock<Mutex<VecDeque<(JHandle, String, Vec<JHandle>)>>> =
+    OnceLock::new();
 static LOOPER_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn ensure_looper_thread() {
@@ -633,7 +635,40 @@ pub fn on_surface(rt: &JniRuntime, native_window_ptr: *mut c_void) {
     );
 }
 
+/// Queue a proxy callback to run on the Unity main thread on the next `render_frame` tick.
+pub fn post_main_thread_proxy_cb(
+    rt: &JniRuntime,
+    proxy: JHandle,
+    method: &str,
+    args: Vec<JHandle>,
+) {
+    if proxy == NULL_HANDLE {
+        return;
+    }
+    let pref = rt.objects.new_global_ref(proxy);
+    let arefs: Vec<JHandle> = args
+        .into_iter()
+        .map(|h| {
+            if h != NULL_HANDLE {
+                rt.objects.new_global_ref(h)
+            } else {
+                NULL_HANDLE
+            }
+        })
+        .collect();
+    let q = MAIN_THREAD_PROXY_CBS.get_or_init(|| Mutex::new(VecDeque::new()));
+    if let Ok(mut guard) = q.lock() {
+        guard.push_back((pref, method.to_string(), arefs));
+    }
+}
+
 pub fn render_frame(rt: &JniRuntime) -> bool {
+    if let Some(q) = MAIN_THREAD_PROXY_CBS.get() {
+        let items: Vec<_> = q.lock().map(|mut g| g.drain(..).collect()).unwrap_or_default();
+        for (proxy, method, args) in items {
+            let _ = crate::reflect::invoke_proxy(rt, proxy, &method, &args);
+        }
+    }
     let player = get_unity_player(rt);
     call_guest_native(
         rt,
