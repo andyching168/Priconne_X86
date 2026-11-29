@@ -586,12 +586,7 @@ fn call_guest_native(
 
 pub fn on_surface(rt: &JniRuntime, native_window_ptr: *mut c_void) {
     ensure_looper_thread();
-    let surface = rt.new_instance(
-        "android/view/Surface",
-        SurfaceState {
-            native_window: native_window_ptr as usize,
-        },
-    );
+    let surface = crate::android::display::new_surface(rt, native_window_ptr);
     let player = get_unity_player(rt);
 
     let recreate_args = [
@@ -662,12 +657,15 @@ pub fn inject_touch(
 ) -> bool {
     let event = rt.new_instance(
         "android/view/MotionEvent",
-        TouchEventState {
+        crate::android::input::MotionEventState {
             action,
             pointer_id,
             x,
             y,
-            event_time_ms,
+            event_time: event_time_ms,
+            source: 4098,
+            pressure: 1.0,
+            tool_type: 1,
         },
     );
     let player = get_unity_player(rt);
@@ -689,10 +687,11 @@ pub fn inject_touch(
 pub fn inject_key(rt: &JniRuntime, action: i32, key_code: i32, meta_state: i32) -> bool {
     let event = rt.new_instance(
         "android/view/KeyEvent",
-        KeyEventState {
+        crate::android::input::KeyEventState {
             action,
             key_code,
             meta_state,
+            device_id: 0,
         },
     );
     let player = get_unity_player(rt);
