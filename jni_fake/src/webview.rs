@@ -604,6 +604,11 @@ pub fn register_classes(reg: &mut ClassRegistry) {
             .method("<init>", "()V", wv_ctor)
             .method(
                 "Init",
+                "(Ljava/lang/String;ZZILjava/lang/String;I[Ljava/lang/String;)V",
+                wv_init_full,
+            )
+            .method(
+                "Init",
                 "(Ljava/lang/String;ZZILjava/lang/String;IZ)V",
                 wv_init_full,
             )

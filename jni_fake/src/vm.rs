@@ -1382,9 +1382,14 @@ unsafe extern "C" fn env_from_reflected_method(_env: *mut JNIEnv, method: jobjec
         return ptr::null();
     };
     let reg = rt.registry.read().unwrap();
-    reg.find_method(&cls, &name, &sig, is_static)
-        .map(|m| m as jmethodID)
-        .unwrap_or(ptr::null())
+    let found = reg
+        .find_method(&cls, &name, &sig, is_static)
+        .or_else(|| reg.find_method_fuzzy(&cls, &name, &sig, is_static));
+    if let Some(m) = found {
+        return m as jmethodID;
+    }
+    drop(reg);
+    crate::registry::make_noop_method(&cls, &name, &sig, is_static) as jmethodID
 }
 
 unsafe extern "C" fn env_from_reflected_field(_env: *mut JNIEnv, field: jobject) -> jfieldID {
