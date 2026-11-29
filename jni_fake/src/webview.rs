@@ -647,6 +647,9 @@ pub fn register_classes(reg: &mut ClassRegistry) {
             .method("CanGoBack", "()Z", wv_can_go_back)
             .method("CanGoForward", "()Z", wv_can_go_forward)
             .method("IsInitialized", "()Z", wv_is_initialized)
+            .method("GetMessage", "()Ljava/lang/String;", |_, _, _| {
+                Ok(JniRet::Object(NULL_HANDLE))
+            })
             .method("Progress", "()F", wv_progress)
             .method("SetAlertDialogEnabled", "(Z)V", wv_noop_void)
             .method("SetCameraAccess", "(Z)V", wv_noop_void)

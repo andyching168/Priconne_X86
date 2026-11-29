@@ -52,6 +52,15 @@ fn sd_cache_dir(rt: &JniRuntime, _this: JHandle, _args: &[JniArg]) -> JniResult<
 // jp/co/cygames/timenativeplugin/TimeNativePlugin
 // ---------------------------------------------------------------------------
 
+fn time_elapsed_realtime_sec(
+    _rt: &JniRuntime,
+    _this: JHandle,
+    _args: &[JniArg],
+) -> JniResult<JniRet> {
+    let secs = monotonic_epoch().elapsed().as_secs() as i64;
+    Ok(JniRet::Long(secs))
+}
+
 fn time_elapsed_realtime_ms(
     _rt: &JniRuntime,
     _this: JHandle,
@@ -223,7 +232,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
     reg.register(
         ClassBuilder::new("jp/co/cygames/timenativeplugin/TimeNativePlugin")
             .method("<init>", "()V", noop_void)
-            .static_method("_GetDeviceOperatingTime", "()J", time_elapsed_realtime_ms)
+            .static_method("_GetDeviceOperatingTime", "()J", time_elapsed_realtime_sec)
             .static_method("getElapsedRealtime", "()J", time_elapsed_realtime_ms)
             .static_method("GetElapsedRealtime", "()J", time_elapsed_realtime_ms)
             .method("getElapsedRealtime", "()J", time_elapsed_realtime_ms)
