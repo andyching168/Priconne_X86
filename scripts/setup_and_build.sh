@@ -33,6 +33,11 @@ if [ ! -x "$JAVA_DIR/bin/javac" ]; then
     exit 1
 fi
 
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "Error: cargo not found (needed to build jni_fake). Install a Rust toolchain." >&2
+    exit 1
+fi
+
 FFMPEG_ASM="OFF"
 if command -v nasm >/dev/null 2>&1; then
     FFMPEG_ASM="ON"
@@ -59,10 +64,14 @@ cmake -S "$SNX_DIR" -B "$SNX_DIR/build-android" -G Ninja \
 echo "==> Building scarletnx-android..."
 cmake --build "$SNX_DIR/build-android" -j"$(nproc)"
 
+echo "==> Building jni_fake (JVM-free runtime)..."
+cargo build --release --locked --manifest-path "$ROOT/jni_fake/Cargo.toml" --target-dir "$ROOT/jni_fake/target"
+
 echo "==> Staging artifacts into $OUT_DIR..."
 cp -a "$SNX_DIR/build-android/scarletnx" "$OUT_DIR/"
 ln -sf scarletnx "$OUT_DIR/scarletnx-android"
 cp -a "$SNX_DIR/build-android/scarletnx-android-framework.jar" "$OUT_DIR/"
+cp -a "$ROOT/jni_fake/target/release/libjni_fake.so" "$OUT_DIR/"
 if [ -d "$SNX_DIR/build-android/android-fonts" ]; then
     rm -rf "$OUT_DIR/android-fonts"
     cp -a "$SNX_DIR/build-android/android-fonts" "$OUT_DIR/"

@@ -12,11 +12,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 const MAX_LOG_LINES: usize = 600;
+const JNI_FAKE_LIB: &str = "work/build-android/libjni_fake.so";
 
 #[derive(Serialize, Deserialize, Clone)]
+#[serde(default)] // keep older config files loadable when fields are added
 struct LauncherConfig {
     xapk_path: String,
     jit_opt: String,
+    native_mode: bool,
     enable_network: bool,
     enable_webview: bool,
     extra_args: String,
@@ -28,6 +31,7 @@ impl Default for LauncherConfig {
         Self {
             xapk_path: String::new(),
             jit_opt: "0".to_string(),
+            native_mode: false,
             enable_network: true,
             enable_webview: true,
             extra_args: String::new(),
@@ -60,6 +64,7 @@ struct LauncherApp {
     has_runtime: bool,
     has_bwrap: bool,
     has_jdk: bool,
+    has_jni_fake: bool,
     toast: Option<String>,
 }
 
@@ -82,6 +87,7 @@ impl LauncherApp {
         let has_runtime = project_root.join("work/build-android/scarletnx-android").exists();
         let has_bwrap = command_exists("bwrap");
         let has_jdk = detect_jdk(&project_root).is_some();
+        let has_jni_fake = project_root.join(JNI_FAKE_LIB).exists();
 
         let state = Arc::new(Mutex::new(SharedState {
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
@@ -99,6 +105,7 @@ impl LauncherApp {
             has_runtime,
             has_bwrap,
             has_jdk,
+            has_jni_fake,
             toast: None,
         };
         app.refresh_cache_stats();
@@ -128,6 +135,7 @@ impl LauncherApp {
         self.has_runtime = self.project_root.join("work/build-android/scarletnx-android").exists();
         self.has_bwrap = command_exists("bwrap");
         self.has_jdk = detect_jdk(&self.project_root).is_some();
+        self.has_jni_fake = self.project_root.join(JNI_FAKE_LIB).exists();
         self.refresh_cache_stats();
     }
 
@@ -170,6 +178,8 @@ impl LauncherApp {
             .arg(&xapk)
             .arg(format!("--jit-opt={}", self.config.jit_opt));
 
+        // Set explicitly either way so an inherited SNX_JNI_FAKE can't override the checkbox.
+        cmd.env("SNX_JNI_FAKE", if self.config.native_mode { "1" } else { "0" });
         if !self.config.enable_webview {
             cmd.env("SNX_DISABLE_WEBVIEW", "1");
         }
@@ -460,7 +470,11 @@ impl eframe::App for LauncherApp {
                     ui.horizontal_wrapped(|ui| {
                         status_pill(ui, "ScarletNX Runtime", self.has_runtime);
                         status_pill(ui, "bwrap 沙盒", self.has_bwrap);
-                        status_pill(ui, "JDK 21+", self.has_jdk);
+                        if self.config.native_mode {
+                            status_pill(ui, "jni_fake", self.has_jni_fake);
+                        } else {
+                            status_pill(ui, "JDK 21+", self.has_jdk);
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("重新檢查").clicked() {
                                 self.refresh_env();
@@ -495,6 +509,27 @@ impl eframe::App for LauncherApp {
                     });
 
                     ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("執行模式：").strong());
+                        // Locked while running: the mode only applies to the next launch.
+                        ui.add_enabled_ui(!running, |ui| {
+                            let changed = ui
+                                .radio_value(&mut self.config.native_mode, false, "標準（OpenJDK）")
+                                .changed()
+                                | ui.radio_value(
+                                    &mut self.config.native_mode,
+                                    true,
+                                    "全原生（無 Java／JVM，實驗性）",
+                                )
+                                .on_hover_text("以 Rust 版 jni_fake 取代 OpenJDK，不需要安裝 Java")
+                                .changed();
+                            if changed {
+                                self.save_config();
+                            }
+                        });
+                    });
+
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("JIT 優化等級：").strong());
                         egui::ComboBox::from_id_salt("jit_opt_combo")
@@ -596,7 +631,12 @@ impl eframe::App for LauncherApp {
             ui.horizontal(|ui| {
                 let btn_size = egui::vec2(170.0, 42.0);
                 if !running {
-                    let can_launch = self.has_runtime && self.has_bwrap && self.has_jdk;
+                    let has_java_layer = if self.config.native_mode {
+                        self.has_jni_fake
+                    } else {
+                        self.has_jdk
+                    };
+                    let can_launch = self.has_runtime && self.has_bwrap && has_java_layer;
                     let btn = egui::Button::new(
                         egui::RichText::new("▶  啟動遊戲")
                             .size(17.0)
