@@ -266,7 +266,11 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 });
                 Ok(JniRet::Object(h))
             })
-            .method("runOnUiThread", "(Ljava/lang/Runnable;)V", |_, _, _| Ok(JniRet::Void))
+            .method("runOnUiThread", "(Ljava/lang/Runnable;)V", |rt, _, args| {
+                let runnable = args.first().map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
+                crate::unity::enqueue_runnable(rt, runnable);
+                Ok(JniRet::Void)
+            })
             .method("getWindow", "()Landroid/view/Window;", |rt, _, _| {
                 let h = rt.get_or_init_singleton("android/view/Window", |r| {
                     r.new_empty_instance("android/view/Window")
@@ -517,7 +521,14 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                     .first()
                     .and_then(|a| rt.get_string(a.as_handle()))
                     .unwrap_or_default();
-                let _ = rt.with_instance::<FileState, _>(this, |s| s.path = p);
+                let _ = rt.objects.with_object_mut(this, |obj| {
+                    *obj = JObjectData::Instance {
+                        class_name: "java/io/File".to_string(),
+                        state: std::sync::Arc::new(std::sync::Mutex::new(Box::new(FileState {
+                            path: p,
+                        }))),
+                    };
+                });
                 Ok(JniRet::Void)
             })
             .method("getPath", "()Ljava/lang/String;", |rt, this, _| {
@@ -574,6 +585,66 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 Ok(JniRet::Int(rem))
             })
             .method("close", "()V", |_, _, _| Ok(JniRet::Void))
+            .build(),
+    );
+
+    // 16. android/app/AlertDialog & android/app/AlertDialog$Builder
+    reg.register(
+        ClassBuilder::new("android/app/AlertDialog")
+            .method("show", "()V", |_, _, _| Ok(JniRet::Void))
+            .method("dismiss", "()V", |_, _, _| Ok(JniRet::Void))
+            .build(),
+    );
+    reg.register(
+        ClassBuilder::new("android/app/AlertDialog$Builder")
+            .method("<init>", "(Landroid/content/Context;)V", |_, _, _| {
+                Ok(JniRet::Void)
+            })
+            .method(
+                "setTitle",
+                "(Ljava/lang/CharSequence;)Landroid/app/AlertDialog$Builder;",
+                |rt, this, args| {
+                    if let Some(s) = args.first().and_then(|a| rt.get_string(a.as_handle())) {
+                        eprintln!("[jni_fake/AlertDialog] Title: {s}");
+                    }
+                    Ok(JniRet::Object(this))
+                },
+            )
+            .method(
+                "setMessage",
+                "(Ljava/lang/CharSequence;)Landroid/app/AlertDialog$Builder;",
+                |rt, this, args| {
+                    if let Some(s) = args.first().and_then(|a| rt.get_string(a.as_handle())) {
+                        eprintln!("[jni_fake/AlertDialog] Message: {s}");
+                    }
+                    Ok(JniRet::Object(this))
+                },
+            )
+            .method(
+                "setPositiveButton",
+                "(Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;",
+                |_, this, _| Ok(JniRet::Object(this)),
+            )
+            .method(
+                "setNegativeButton",
+                "(Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;",
+                |_, this, _| Ok(JniRet::Object(this)),
+            )
+            .method(
+                "setCancelable",
+                "(Z)Landroid/app/AlertDialog$Builder;",
+                |_, this, _| Ok(JniRet::Object(this)),
+            )
+            .method("create", "()Landroid/app/AlertDialog;", |rt, _, _| {
+                Ok(JniRet::Object(
+                    rt.new_empty_instance("android/app/AlertDialog"),
+                ))
+            })
+            .method("show", "()Landroid/app/AlertDialog;", |rt, _, _| {
+                Ok(JniRet::Object(
+                    rt.new_empty_instance("android/app/AlertDialog"),
+                ))
+            })
             .build(),
     );
 }

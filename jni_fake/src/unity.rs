@@ -37,9 +37,41 @@ pub struct KeyEventState {
 // ---------------------------------------------------------------------------
 
 static MAIN_THREAD_JOBS: OnceLock<Mutex<VecDeque<JHandle>>> = OnceLock::new();
+static FRAME_CALLBACKS: OnceLock<Mutex<VecDeque<JHandle>>> = OnceLock::new();
+static HANDLER_MESSAGES: OnceLock<Mutex<VecDeque<(JHandle, JHandle)>>> = OnceLock::new();
+static LOOPER_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn ensure_looper_thread() {
+    if LOOPER_STARTED
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .is_ok()
+    {
+        let _ = std::thread::Builder::new()
+            .name("jni_fake_looper".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| loop {
+                let rt = crate::global_runtime();
+                pump_main_loop(rt);
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            });
+    }
+}
 
 fn job_queue() -> &'static Mutex<VecDeque<JHandle>> {
     MAIN_THREAD_JOBS.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn frame_cb_queue() -> &'static Mutex<VecDeque<JHandle>> {
+    FRAME_CALLBACKS.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn handler_msg_queue() -> &'static Mutex<VecDeque<(JHandle, JHandle)>> {
+    HANDLER_MESSAGES.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
 /// Queue a `java/lang/Runnable` (or proxy) handle to be executed on the next
@@ -50,6 +82,102 @@ pub fn post_main_thread_job(job: JHandle) {
     }
     if let Ok(mut q) = job_queue().lock() {
         q.push_back(job);
+    }
+}
+
+/// Promote a `Runnable` to a global ref and queue it for the main loop.
+pub fn enqueue_runnable(rt: &JniRuntime, runnable: JHandle) {
+    if runnable == NULL_HANDLE {
+        return;
+    }
+    let gref = rt.objects.new_global_ref(runnable);
+    post_main_thread_job(gref);
+}
+
+/// Queue a `Choreographer$FrameCallback` for the next frame tick.
+pub fn post_frame_callback(rt: &JniRuntime, cb: JHandle) {
+    if cb == NULL_HANDLE {
+        return;
+    }
+    let gref = rt.objects.new_global_ref(cb);
+    if let Ok(mut q) = frame_cb_queue().lock() {
+        q.push_back(gref);
+    }
+}
+
+/// Remove a pending `Choreographer$FrameCallback`.
+pub fn remove_frame_callback(cb: JHandle) {
+    if cb == NULL_HANDLE {
+        return;
+    }
+    if let Ok(mut q) = frame_cb_queue().lock() {
+        q.retain(|&h| h != cb);
+    }
+}
+
+/// Queue a `(Handler$Callback, Message)` pair for the main loop.
+pub fn post_handler_message(rt: &JniRuntime, callback: JHandle, msg: JHandle) {
+    if callback == NULL_HANDLE || msg == NULL_HANDLE {
+        return;
+    }
+    let cb_ref = rt.objects.new_global_ref(callback);
+    let msg_ref = rt.objects.new_global_ref(msg);
+    if let Ok(mut q) = handler_msg_queue().lock() {
+        q.push_back((cb_ref, msg_ref));
+    }
+}
+
+fn monotonic_nanos() -> i64 {
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: i64,
+        tv_nsec: i64,
+    }
+    extern "C" {
+        fn clock_gettime(clk_id: i32, tp: *mut Timespec) -> i32;
+    }
+    let mut ts = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    const CLOCK_MONOTONIC: i32 = 1;
+    unsafe {
+        clock_gettime(CLOCK_MONOTONIC, &mut ts);
+    }
+    ts.tv_sec.saturating_mul(1_000_000_000).saturating_add(ts.tv_nsec)
+}
+
+/// Pump queued Runnables, Handler messages, and Choreographer frame callbacks.
+pub fn pump_main_loop(rt: &JniRuntime) {
+    // 1. Runnables (runOnUiThread / Handler.post)
+    let jobs: Vec<JHandle> = job_queue()
+        .lock()
+        .map(|mut q| q.drain(..).collect())
+        .unwrap_or_default();
+    for job in jobs {
+        let _ = crate::reflect::invoke_proxy(rt, job, "run", &[]);
+    }
+
+    // 2. Handler$Callback messages
+    let msgs: Vec<(JHandle, JHandle)> = handler_msg_queue()
+        .lock()
+        .map(|mut q| q.drain(..).collect())
+        .unwrap_or_default();
+    for (cb, msg) in msgs {
+        let _ = crate::reflect::invoke_proxy(rt, cb, "handleMessage", &[msg]);
+    }
+
+    // 3. Choreographer$FrameCallback.doFrame(frameTimeNanos)
+    let cbs: Vec<JHandle> = frame_cb_queue()
+        .lock()
+        .map(|mut q| q.drain(..).collect())
+        .unwrap_or_default();
+    if !cbs.is_empty() {
+        let nanos = monotonic_nanos();
+        for cb in cbs {
+            let boxed = rt.new_instance("java/lang/Long", crate::android::system::BoxedLong(nanos));
+            let _ = crate::reflect::invoke_proxy(rt, cb, "doFrame", &[boxed]);
+        }
     }
 }
 
@@ -457,6 +585,7 @@ fn call_guest_native(
 }
 
 pub fn on_surface(rt: &JniRuntime, native_window_ptr: *mut c_void) {
+    ensure_looper_thread();
     let surface = rt.new_instance(
         "android/view/Surface",
         SurfaceState {

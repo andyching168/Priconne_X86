@@ -1757,6 +1757,9 @@ unsafe extern "C" fn env_get_method_id(
     match found {
         Some(desc) => desc as jmethodID,
         None => {
+            if class_name != "snx/dalvik/Runtime" {
+                eprintln!("[jni_fake] MISS method: {class_name}.{mname}{msig}");
+            }
             throw_exception(
                 rt,
                 &JniException::new(
@@ -1789,6 +1792,9 @@ unsafe extern "C" fn env_get_static_method_id(
     match found {
         Some(desc) => desc as jmethodID,
         None => {
+            if class_name != "snx/dalvik/Runtime" {
+                eprintln!("[jni_fake] MISS method: {class_name}.{mname}{msig}");
+            }
             throw_exception(
                 rt,
                 &JniException::new(

@@ -402,8 +402,16 @@ pub fn register_classes(reg: &mut ClassRegistry) {
             .method("isValid", "()Z", |rt, this, _| {
                 let valid = rt
                     .with_instance::<SurfaceState, _>(this, |s| s.native_window.is_some())
-                    .unwrap_or(false);
+                    .unwrap_or(true);
                 Ok(JniRet::Bool(valid))
+            })
+            .method("isWindow", "()Z", |_, _, _| Ok(JniRet::Bool(true)))
+            .method("isTexture", "()Z", |_, _, _| Ok(JniRet::Bool(false)))
+            .method("width", "()I", |rt, _, _| {
+                Ok(JniRet::Int(rt.config().display_width))
+            })
+            .method("height", "()I", |rt, _, _| {
+                Ok(JniRet::Int(rt.config().display_height))
             })
             .method("release", "()V", |rt, this, _| {
                 let _ = rt.with_instance::<SurfaceState, _>(this, |s| {
@@ -507,17 +515,32 @@ pub fn register_classes(reg: &mut ClassRegistry) {
             .method(
                 "postFrameCallback",
                 "(Landroid/view/Choreographer$FrameCallback;)V",
-                |_, _, _| Ok(JniRet::Void),
+                |rt, _, args| {
+                    let cb = args.first().map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
+                    crate::unity::post_frame_callback(rt, cb);
+                    Ok(JniRet::Void)
+                },
             )
             .method(
                 "removeFrameCallback",
                 "(Landroid/view/Choreographer$FrameCallback;)V",
-                |_, _, _| Ok(JniRet::Void),
+                |_, _, args| {
+                    let cb = args.first().map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
+                    crate::unity::remove_frame_callback(cb);
+                    Ok(JniRet::Void)
+                },
             )
             .build(),
     );
 
     // 14. android/view/Choreographer$FrameCallback
+    reg.register(
+        ClassBuilder::new("android/view/View$OnSystemUiVisibilityChangeListener")
+            .method("onSystemUiVisibilityChange", "(I)V", |_, _, _| {
+                Ok(JniRet::Void)
+            })
+            .build(),
+    );
     reg.register(
         ClassBuilder::new("android/view/Choreographer$FrameCallback")
             .method("doFrame", "(J)V", |_, _, _| Ok(JniRet::Void))

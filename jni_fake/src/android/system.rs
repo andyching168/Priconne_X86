@@ -349,7 +349,20 @@ pub fn register_classes(reg: &mut ClassRegistry) {
         ClassBuilder::new("android/os/Handler")
             .method("<init>", "(Landroid/os/Looper;)V", |rt, this, args| {
                 let looper = args.first().map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
-                let _ = rt.with_instance::<HandlerState, _>(this, |s| s.looper = looper);
+                let looper_ref = if looper != NULL_HANDLE {
+                    rt.objects.new_global_ref(looper)
+                } else {
+                    NULL_HANDLE
+                };
+                let _ = rt.objects.with_object_mut(this, |obj| {
+                    *obj = JObjectData::Instance {
+                        class_name: "android/os/Handler".to_string(),
+                        state: std::sync::Arc::new(std::sync::Mutex::new(Box::new(HandlerState {
+                            looper: looper_ref,
+                            callback: NULL_HANDLE,
+                        }))),
+                    };
+                });
                 Ok(JniRet::Void)
             })
             .method(
@@ -358,15 +371,38 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 |rt, this, args| {
                     let looper = args.first().map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
                     let cb = args.get(1).map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
-                    let _ = rt.with_instance::<HandlerState, _>(this, |s| {
-                        s.looper = looper;
-                        s.callback = cb;
+                    let looper_ref = if looper != NULL_HANDLE {
+                        rt.objects.new_global_ref(looper)
+                    } else {
+                        NULL_HANDLE
+                    };
+                    let cb_ref = if cb != NULL_HANDLE {
+                        rt.objects.new_global_ref(cb)
+                    } else {
+                        NULL_HANDLE
+                    };
+                    let _ = rt.objects.with_object_mut(this, |obj| {
+                        *obj = JObjectData::Instance {
+                            class_name: "android/os/Handler".to_string(),
+                            state: std::sync::Arc::new(std::sync::Mutex::new(Box::new(
+                                HandlerState {
+                                    looper: looper_ref,
+                                    callback: cb_ref,
+                                },
+                            ))),
+                        };
                     });
                     Ok(JniRet::Void)
                 },
             )
-            .method("post", "(Ljava/lang/Runnable;)Z", |_, _, _| Ok(JniRet::Bool(true)))
-            .method("postDelayed", "(Ljava/lang/Runnable;J)Z", |_, _, _| {
+            .method("post", "(Ljava/lang/Runnable;)Z", |rt, _, args| {
+                let runnable = args.first().map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
+                crate::unity::enqueue_runnable(rt, runnable);
+                Ok(JniRet::Bool(true))
+            })
+            .method("postDelayed", "(Ljava/lang/Runnable;J)Z", |rt, _, args| {
+                let runnable = args.first().map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
+                crate::unity::enqueue_runnable(rt, runnable);
                 Ok(JniRet::Bool(true))
             })
             .method("obtainMessage", "(I)Landroid/os/Message;", |rt, this, args| {
@@ -431,7 +467,18 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                     Ok(())
                 }),
             )
-            .method("sendToTarget", "()V", |_, _, _| Ok(JniRet::Void))
+            .method("sendToTarget", "()V", |rt, this, _| {
+                let target = rt
+                    .with_instance::<MessageState, _>(this, |s| s.target)
+                    .unwrap_or(NULL_HANDLE);
+                let cb = rt
+                    .with_instance::<HandlerState, _>(target, |h| h.callback)
+                    .unwrap_or(NULL_HANDLE);
+                if cb != NULL_HANDLE {
+                    crate::unity::post_handler_message(rt, cb, this);
+                }
+                Ok(JniRet::Void)
+            })
             .method("getTarget", "()Landroid/os/Handler;", |rt, this, _| {
                 let target = rt
                     .with_instance::<MessageState, _>(this, |s| s.target)
@@ -666,7 +713,30 @@ pub fn register_classes(reg: &mut ClassRegistry) {
     // 22. java/lang/ClassLoader
     reg.register(
         ClassBuilder::new("java/lang/ClassLoader")
-            .method("findLibrary", "(Ljava/lang/String;)Ljava/lang/String;", |_, _, _| {
+            .method("findLibrary", "(Ljava/lang/String;)Ljava/lang/String;", |rt, _, args| {
+                let name = args
+                    .first()
+                    .and_then(|a| rt.get_string(a.as_handle()))
+                    .unwrap_or_default();
+                if name.is_empty() {
+                    return Ok(JniRet::Object(NULL_HANDLE));
+                }
+                let fname = if name.starts_with("lib") && name.ends_with(".so") {
+                    name.clone()
+                } else {
+                    format!("lib{name}.so")
+                };
+                let apk_path = rt.config().apk_path;
+                if let Some(app_dir) = std::path::Path::new(&apk_path).parent() {
+                    for sub in ["lib/arm64", "lib/arm64-v8a", "lib/arm"] {
+                        let cand = app_dir.join(sub).join(&fname);
+                        if cand.is_file() {
+                            return Ok(JniRet::Object(
+                                rt.new_string(cand.to_string_lossy().into_owned()),
+                            ));
+                        }
+                    }
+                }
                 Ok(JniRet::Object(NULL_HANDLE))
             })
             .build(),

@@ -507,15 +507,29 @@ pub fn invoke_proxy(
     const JNIBRIDGE_SIG: &str =
         "(JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;";
     if let Some(fn_ptr) = rt.lookup_native("bitter/jnibridge/JNIBridge", "invoke", JNIBRIDGE_SIG) {
-        let iface_name = ifaces
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "java/lang/Object".to_string());
+        let (iface_name, resolved_sig) = {
+            let reg = rt.registry.read().unwrap();
+            ifaces
+                .iter()
+                .find_map(|iface| {
+                    reg.find_method_fuzzy(iface, method_name, "", false)
+                        .map(|m| (iface.clone(), m.sig.clone()))
+                })
+                .unwrap_or_else(|| {
+                    (
+                        ifaces
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| "java/lang/Object".to_string()),
+                        "()V".to_string(),
+                    )
+                })
+        };
         let iface_cls = rt.find_class_handle(&iface_name);
         let reflect_method = rt.objects.alloc_local(JObjectData::ReflectMethod {
             class_name: iface_name,
             method_name: method_name.to_string(),
-            sig: "()V".to_string(),
+            sig: resolved_sig,
             is_static: false,
             is_ctor: false,
         });

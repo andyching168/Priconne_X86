@@ -218,6 +218,9 @@ pub fn register_classes(reg: &mut ClassRegistry) {
     // 1. android/content/SharedPreferences
     reg.register(
         ClassBuilder::new("android/content/SharedPreferences")
+            .method("getAll", "()Ljava/util/Map;", |rt, _, _| {
+                Ok(JniRet::Object(rt.new_empty_instance("java/util/HashMap")))
+            })
             .method("contains", "(Ljava/lang/String;)Z", |rt, this, args| {
                 let key = args
                     .first()
@@ -301,6 +304,48 @@ pub fn register_classes(reg: &mut ClassRegistry) {
     );
 
     // 2. android/content/SharedPreferences$Editor
+    reg.register(
+        ClassBuilder::new("java/util/Map")
+            .method("entrySet", "()Ljava/util/Set;", |rt, _, _| {
+                Ok(JniRet::Object(rt.new_empty_instance("java/util/Set")))
+            })
+            .method("keySet", "()Ljava/util/Set;", |rt, _, _| {
+                Ok(JniRet::Object(rt.new_empty_instance("java/util/Set")))
+            })
+            .method("size", "()I", |_, _, _| Ok(JniRet::Int(0)))
+            .method("isEmpty", "()Z", |_, _, _| Ok(JniRet::Bool(true)))
+            .build(),
+    );
+    reg.register(
+        ClassBuilder::new("java/util/HashMap")
+            .interface("java/util/Map")
+            .method("entrySet", "()Ljava/util/Set;", |rt, _, _| {
+                Ok(JniRet::Object(rt.new_empty_instance("java/util/Set")))
+            })
+            .method("keySet", "()Ljava/util/Set;", |rt, _, _| {
+                Ok(JniRet::Object(rt.new_empty_instance("java/util/Set")))
+            })
+            .method("size", "()I", |_, _, _| Ok(JniRet::Int(0)))
+            .method("isEmpty", "()Z", |_, _, _| Ok(JniRet::Bool(true)))
+            .build(),
+    );
+    reg.register(
+        ClassBuilder::new("java/util/Set")
+            .method("iterator", "()Ljava/util/Iterator;", |rt, _, _| {
+                Ok(JniRet::Object(rt.new_empty_instance("java/util/Iterator")))
+            })
+            .method("size", "()I", |_, _, _| Ok(JniRet::Int(0)))
+            .method("isEmpty", "()Z", |_, _, _| Ok(JniRet::Bool(true)))
+            .build(),
+    );
+    reg.register(
+        ClassBuilder::new("java/util/Iterator")
+            .method("hasNext", "()Z", |_, _, _| Ok(JniRet::Bool(false)))
+            .method("next", "()Ljava/lang/Object;", |_, _, _| {
+                Ok(JniRet::Object(NULL_HANDLE))
+            })
+            .build(),
+    );
     reg.register(
         ClassBuilder::new("android/content/SharedPreferences$Editor")
             .method(
