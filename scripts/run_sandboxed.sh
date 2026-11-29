@@ -80,6 +80,9 @@ fi
 if [ -n "${XAUTHORITY:-}" ] && [ -f "$XAUTHORITY" ]; then
     EXTRA_ARGS+=(--ro-bind "$XAUTHORITY" /tmp/.Xauthority --setenv XAUTHORITY /tmp/.Xauthority)
 fi
+if [ -n "${SNX_JNI_TRACE:-}" ]; then
+    EXTRA_ARGS+=(--setenv SNX_JNI_TRACE /data/shots/jni_trace.tsv)
+fi
 
 # Start host-side WebKitGTK 6.0 helper for interactive windowed runs (skipped in --headless)
 WV_PID=""

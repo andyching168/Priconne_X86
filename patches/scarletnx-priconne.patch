@@ -744,25 +744,130 @@ index df0d118..425ecaf 100644
  
  const HleSymbol hle_sles[] = {
 diff --git a/src/android/bridge/jni.c b/src/android/bridge/jni.c
-index 43f22c4..695a6bb 100644
+index 43f22c4..ad5ea1c 100644
 --- a/src/android/bridge/jni.c
 +++ b/src/android/bridge/jni.c
-@@ -297,9 +297,14 @@ static jmethodID remap_method(JNIEnv* env, jmethodID id) {
+@@ -295,15 +295,119 @@ static jmethodID remap_method(JNIEnv* env, jmethodID id) {
+     return id;
+ }
  
++/* ---- optional JNI whitelist recorder (SNX_JNI_TRACE=/path/to/jni_trace.tsv) ---- */
++static pthread_mutex_t g_trace_lock = PTHREAD_MUTEX_INITIALIZER;
++static FILE* g_trace_fp;
++static int g_trace_init;
++static uint64_t g_trace_seen[8192];
++
++static uint64_t trace_hash(const char* s) {
++    uint64_t h = 1469598103934665603ULL;
++    for (; *s; ++s) h = (h ^ (unsigned char)*s) * 1099511628211ULL;
++    return h ? h : 1;
++}
++
++static bool jni_trace_enabled(void) {
++    if (!g_trace_init) {
++        pthread_mutex_lock(&g_trace_lock);
++        if (!g_trace_init) {
++            const char* path = getenv("SNX_JNI_TRACE");
++            if (path && path[0]) {
++                g_trace_fp = fopen(path, "w");
++                if (g_trace_fp) {
++                    fprintf(g_trace_fp, "KIND\tCLASS\tNAME\tSIGNATURE\tSTATUS\n");
++                    fflush(g_trace_fp);
++                }
++            }
++            g_trace_init = 1;
++        }
++        pthread_mutex_unlock(&g_trace_lock);
++    }
++    return g_trace_fp != NULL;
++}
++
++static void jni_trace_log(const char* kind, const char* cls, const char* name, const char* sig, const char* status) {
++    if (!jni_trace_enabled()) return;
++    char line[768];
++    snprintf(line, sizeof line, "%s\t%s\t%s\t%s\t%s", kind, cls ? cls : "-", name ? name : "-", sig ? sig : "-",
++             status ? status : "-");
++    uint64_t h = trace_hash(line);
++    pthread_mutex_lock(&g_trace_lock);
++    size_t idx = (size_t)(h & 8191u);
++    bool dup = false;
++    for (size_t step = 0; step < 8192; ++step) {
++        size_t p = (idx + step) & 8191u;
++        if (g_trace_seen[p] == h) {
++            dup = true;
++            break;
++        }
++        if (g_trace_seen[p] == 0) {
++            g_trace_seen[p] = h;
++            break;
++        }
++    }
++    if (!dup && g_trace_fp) {
++        fprintf(g_trace_fp, "%s\n", line);
++        fflush(g_trace_fp);
++    }
++    pthread_mutex_unlock(&g_trace_lock);
++}
++
++static char* class_name(JNIEnv* env, jclass cls);
++
  /* GetMethodID and GetStaticMethodID: the ID's signature recorded for the calls with variable arguments */
  static void jni_get_method(CPU* c, void* data) {
 +    const char* mname = STR(2);
      const char* sig = STR(3);
      uint64_t env_arg = X(0);
++    jclass cls_arg = (jclass)(uintptr_t)X(1);
++    const char* fn = functions[(unsigned)(uintptr_t)data].name;
      jni_generic(c, data);
++    if (jni_trace_enabled()) {
++        JNIEnv* env = host_env(env_arg);
++        jthrowable ex = (*env)->ExceptionOccurred(env);
++        if (ex) (*env)->ExceptionClear(env);
++        char* cname = cls_arg ? class_name(env, cls_arg) : NULL;
++        const char* st = !strcmp(fn, "GetStaticMethodID") ? (X(0) ? "static:ok" : "static:fail")
++                                                          : (X(0) ? "inst:ok" : "inst:fail");
++        jni_trace_log("METHOD", cname ? cname : "?", mname, sig, st);
++        free(cname);
++        if (ex) {
++            (*env)->Throw(env, ex);
++            (*env)->DeleteLocalRef(env, ex);
++        }
++    }
 +    if (!X(0)) {
 +        fprintf(stderr, "scarletnx-jni: %s FAILED: name=%s sig=%s\n",
-+                functions[(unsigned)(uintptr_t)data].name, mname ? mname : "(null)", sig ? sig : "(null)");
++                fn, mname ? mname : "(null)", sig ? sig : "(null)");
 +    }
      X(0) = (uint64_t)(uintptr_t)remap_method(host_env(env_arg), (jmethodID)(uintptr_t)X(0));
      record_method((jmethodID)(uintptr_t)X(0), sig);
  }
-@@ -338,10 +343,38 @@ static void jni_variadic(CPU* c, void* data) {
+ 
++static void jni_get_field(CPU* c, void* data) {
++    const char* fname = STR(2);
++    const char* sig = STR(3);
++    uint64_t env_arg = X(0);
++    jclass cls_arg = (jclass)(uintptr_t)X(1);
++    const char* fn = functions[(unsigned)(uintptr_t)data].name;
++    jni_generic(c, data);
++    if (jni_trace_enabled()) {
++        JNIEnv* env = host_env(env_arg);
++        jthrowable ex = (*env)->ExceptionOccurred(env);
++        if (ex) (*env)->ExceptionClear(env);
++        char* cname = cls_arg ? class_name(env, cls_arg) : NULL;
++        const char* st = !strcmp(fn, "GetStaticFieldID") ? (X(0) ? "static:ok" : "static:fail")
++                                                         : (X(0) ? "inst:ok" : "inst:fail");
++        jni_trace_log("FIELD", cname ? cname : "?", fname, sig, st);
++        free(cname);
++        if (ex) {
++            (*env)->Throw(env, ex);
++            (*env)->DeleteLocalRef(env, ex);
++        }
++    }
++}
++
+ /* FromReflectedMethod: the ID of a Method or Constructor, remapped as GetStaticMethodID's. Its signature is recorded
+    from the object, for the calls with variable arguments */
+ static void jni_from_reflected(CPU* c, void* data) {
+@@ -338,10 +442,38 @@ static void jni_variadic(CPU* c, void* data) {
      bool nonvirtual = !strncmp(name, "CallNonvirtual", 14);
      unsigned id_at = nonvirtual ? 3 : 2;
      jmethodID id = (jmethodID)(uintptr_t)X(id_at);
@@ -804,10 +909,13 @@ index 43f22c4..695a6bb 100644
      }
      GuestArgs a;
      if (va) args_from_va_list(&a, X(id_at + 1));
-@@ -410,6 +443,10 @@ static void jni_find_class(CPU* c, void* data) {
+@@ -410,6 +542,13 @@ static void jni_find_class(CPU* c, void* data) {
              (*env)->Throw(env, pending);
          }
      }
++    if (jni_trace_enabled()) {
++        jni_trace_log("CLASS", name, "-", "-", found ? "ok" : "fail");
++    }
 +    if (!found) {
 +        fprintf(stderr, "scarletnx-jni: FindClass FAILED: %s (t_app_calls=%d, lr=0x%llx)\n",
 +                name ? name : "(null)", t_app_calls, (unsigned long long)c->x[30]);
@@ -815,6 +923,26 @@ index 43f22c4..695a6bb 100644
      X(0) = (uint64_t)(uintptr_t)found;
  }
  
+@@ -450,7 +589,10 @@ static void jni_register_natives(CPU* c, void* data) {
+     char* cls = class_name(env, (jclass)(uintptr_t)X(1));
+     const uint64_t* m = PTR(2);
+     for (int64_t k = 0; cls && k < (int32_t)X(3); ++k) {
+-        char* key = snx_format("L%s;.%s%s", cls, (const char*)(uintptr_t)m[3 * k], (const char*)(uintptr_t)m[3 * k + 1]);
++        const char* nname = (const char*)(uintptr_t)m[3 * k];
++        const char* nsig = (const char*)(uintptr_t)m[3 * k + 1];
++        if (jni_trace_enabled()) jni_trace_log("REG", cls, nname, nsig, "native");
++        char* key = snx_format("L%s;.%s%s", cls, nname, nsig);
+         add_native(key, m[3 * k + 2]);
+         free(key);
+     }
+@@ -638,6 +780,7 @@ static void make_tables(void) {
+         const char* name = functions[i].name;
+         BridgeHandler h = functions[i].variadic ? jni_variadic : jni_generic;
+         if (!strcmp(name, "GetMethodID") || !strcmp(name, "GetStaticMethodID")) h = jni_get_method;
++        else if (!strcmp(name, "GetFieldID") || !strcmp(name, "GetStaticFieldID")) h = jni_get_field;
+         else if (!strcmp(name, "FromReflectedMethod")) h = jni_from_reflected;
+         else if (!strcmp(name, "FindClass")) h = jni_find_class;
+         else if (!strcmp(name, "RegisterNatives")) h = jni_register_natives;
 diff --git a/src/android/framework/android/app/GameManager.java b/src/android/framework/android/app/GameManager.java
 new file mode 100644
 index 0000000..175a176
