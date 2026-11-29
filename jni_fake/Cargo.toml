@@ -1,0 +1,12 @@
+[package]
+name = "jni_fake"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "JVM-free Rust JNI runtime and Android compatibility shim for ScarletNX / Unity 6"
+
+[lib]
+name = "jni_fake"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]

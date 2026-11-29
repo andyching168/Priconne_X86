@@ -14,6 +14,7 @@ work/
 build/
 build-android/
 launcher/target/
+jni_fake/target/
 snx_data/
 sandbox_shots/
 *.log
