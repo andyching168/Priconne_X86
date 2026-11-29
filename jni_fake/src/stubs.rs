@@ -521,12 +521,11 @@ pub fn register_classes(reg: &mut ClassRegistry) {
             .method(
                 "init",
                 "(Ljava/lang/String;ZLjp/co/cygames/iabplugin/InitializeCallback;)V",
-                |rt, _, args| {
-                    let cb = args.get(2).map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
-                    if cb != NULL_HANDLE {
-                        crate::unity::post_main_thread_proxy_cb(rt, cb, "onSuccess", vec![]);
-                    }
-                    Ok(JniRet::Void)
+                |_, _, _| {
+                    Err(JniException::new(
+                        "java/lang/UnsupportedOperationException",
+                        "Google Play Billing unavailable",
+                    ))
                 },
             )
             .method(
@@ -534,6 +533,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 "(Ljp/co/cygames/iabplugin/PurchaseCallback;)V",
                 |rt, _, args| {
                     let cb = args.first().map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
+                    eprintln!("[jni_fake/IAB] queryPurchases(cb=0x{cb:x})");
                     if cb != NULL_HANDLE {
                         let empty = rt.new_string("[]");
                         crate::unity::post_main_thread_proxy_cb(rt, cb, "onSuccess", vec![empty]);
@@ -546,6 +546,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 "([Ljava/lang/String;Ljp/co/cygames/iabplugin/QueryInventoryCallback;)V",
                 |rt, _, args| {
                     let cb = args.get(1).map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
+                    eprintln!("[jni_fake/IAB] queryInventory(cb=0x{cb:x})");
                     if cb != NULL_HANDLE {
                         let empty = rt.new_string("[]");
                         crate::unity::post_main_thread_proxy_cb(rt, cb, "onSuccess", vec![empty]);
