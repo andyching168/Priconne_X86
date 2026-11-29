@@ -25,9 +25,27 @@ if [ ! -x "$BUILD_DIR/scarletnx-android" ]; then
     echo "Error: $BUILD_DIR/scarletnx-android not found. Run ./scripts/setup_and_build.sh first." >&2
     exit 1
 fi
-if [ ! -d "$JDK_DIR" ]; then
-    echo "Error: JDK 21+ directory not found at $JDK_DIR (set JAVA_HOME or SNX_JAVA_HOME)." >&2
-    exit 1
+# JVM-free mode (jni_fake): enabled by SNX_JNI_FAKE=1 or a --no-jvm argument
+NO_JVM=0
+[ "${SNX_JNI_FAKE:-0}" = "1" ] && NO_JVM=1
+for arg in "$@"; do
+    [ "$arg" = "--no-jvm" ] && NO_JVM=1
+done
+JAVA_BINDS=()
+JAVA_ARGS=()
+if [ "$NO_JVM" -eq 1 ]; then
+    if [ ! -f "$BUILD_DIR/libjni_fake.so" ]; then
+        echo "Error: $BUILD_DIR/libjni_fake.so not found (required for JVM-free mode)." >&2
+        exit 1
+    fi
+    JAVA_ARGS+=(--no-jvm)
+else
+    if [ ! -d "$JDK_DIR" ]; then
+        echo "Error: JDK 21+ directory not found at $JDK_DIR (set JAVA_HOME or SNX_JAVA_HOME)." >&2
+        exit 1
+    fi
+    JAVA_BINDS+=(--ro-bind "$JDK_DIR" /opt/jdk-21)
+    JAVA_ARGS+=(--java-home=/opt/jdk-21)
 fi
 
 mkdir -p "$ROOT/work/sandbox_shots" "$ROOT/work/snx_data/home" \
@@ -84,6 +102,10 @@ if [ -n "${SNX_JNI_TRACE:-}" ]; then
     EXTRA_ARGS+=(--setenv SNX_JNI_TRACE /data/shots/jni_trace.tsv)
 fi
 
+if [ -n "${SNX_JNI_FAKE_DEBUG:-}" ]; then
+    EXTRA_ARGS+=(--setenv SNX_JNI_FAKE_DEBUG "$SNX_JNI_FAKE_DEBUG")
+fi
+
 # Start host-side WebKitGTK 6.0 helper for interactive windowed runs (skipped in --headless)
 WV_PID=""
 WV_DIR=""
@@ -132,7 +154,7 @@ bwrap \
     --dir /data/data \
     --dir /sdcard \
     --ro-bind "$BUILD_DIR" /opt/scarletnx \
-    --ro-bind "$JDK_DIR" /opt/jdk-21 \
+    "${JAVA_BINDS[@]}" \
     --ro-bind "$APP_PATH" /opt/app.xapk \
     --bind "$ROOT/work/snx_data" /data/snx \
     --bind "$ROOT/work/snx_data/home" /data/home \
@@ -148,4 +170,4 @@ bwrap \
     --setenv XDG_CONFIG_HOME "/data/config" \
     --setenv LD_LIBRARY_PATH "/opt/scarletnx/lib" \
     "${EXTRA_ARGS[@]}" \
-    /opt/scarletnx/scarletnx-android --java-home=/opt/jdk-21 "$@" /opt/app.xapk
+    /opt/scarletnx/scarletnx-android "${JAVA_ARGS[@]}" "$@" /opt/app.xapk

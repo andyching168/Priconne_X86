@@ -39,7 +39,7 @@ Containerless ARM64-to-x86_64 static/on-demand recompilation compatibility layer
   - Vulkan-capable GPU driver (Intel ANV, AMD RADV, NVIDIA)
   - Python 3 + `PyGObject` + `GTK 4` + `WebKitGTK 6.0` (optional, for in-game WebView announcements/comics)
 - **Build**:
-  - `cmake`, `ninja`, `clang`/`clang++`, `llvm-config` (LLVM 20–22), `nasm` (recommended for FFmpeg SIMD), `git`
+  - `cmake`, `ninja`, `clang`/`clang++`, `llvm-config` (LLVM 20–22), Rust toolchain (`cargo`), `nasm` (recommended for FFmpeg SIMD), `git`
 
 ---
 
@@ -65,6 +65,7 @@ Containerless ARM64-to-x86_64 static/on-demand recompilation compatibility layer
    ```bash
    ./scripts/run_sandboxed.sh /path/to/your_app.xapk --jit-opt=0
    ```
+   - JVM-free (experimental): pick 「全原生」 in the launcher, or run with `SNX_JNI_FAKE=1`. `setup_and_build.sh` builds the required `libjni_fake.so`; the build itself still needs a JDK.
    - Use `--jit-opt=0` for fast on-demand compilation when exploring new screens, or `--jit-opt=1` for higher steady-state throughput once cached.
    - Press `F11` or `Alt+Enter` (or click Maximize) to toggle fullscreen.
 

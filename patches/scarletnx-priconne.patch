@@ -1,5 +1,5 @@
 diff --git a/src/android/CMakeLists.txt b/src/android/CMakeLists.txt
-index 8a383c9..22d9f41 100644
+index 8a383c9..8112ddf 100644
 --- a/src/android/CMakeLists.txt
 +++ b/src/android/CMakeLists.txt
 @@ -43,7 +43,7 @@ if(NOT EXISTS "${SNX_JAVA_HOME}/include/jni.h")
@@ -7,7 +7,7 @@ index 8a383c9..22d9f41 100644
  endif()
  
 -add_library(snx_android_program STATIC runtime/main.c runtime/jvm.c runtime/app.c runtime/fds.c runtime/install.c runtime/audio.c res/axml.c
-+add_library(snx_android_program STATIC runtime/main.c runtime/jvm.c runtime/app.c runtime/fds.c runtime/install.c runtime/audio.c runtime/mediacodec_jni.c res/axml.c
++add_library(snx_android_program STATIC runtime/main.c runtime/jvm.c runtime/jni_fake_runner.c runtime/app.c runtime/fds.c runtime/install.c runtime/audio.c runtime/mediacodec_jni.c res/axml.c
                                         res/xml_jni.c res/arsc.c
                                         res/asset_jni.c db/sqlite_jni.c hwui/text.c hwui/image.c hwui/path.c
                                         hwui/render.c "${volk_SOURCE_DIR}/volk.c")
@@ -744,10 +744,18 @@ index df0d118..425ecaf 100644
  
  const HleSymbol hle_sles[] = {
 diff --git a/src/android/bridge/jni.c b/src/android/bridge/jni.c
-index 43f22c4..ad5ea1c 100644
+index 43f22c4..f44c513 100644
 --- a/src/android/bridge/jni.c
 +++ b/src/android/bridge/jni.c
-@@ -295,15 +295,119 @@ static jmethodID remap_method(JNIEnv* env, jmethodID id) {
+@@ -140,6 +140,7 @@ static struct {
+     }* natives;
+     size_t native_capacity, native_count;
+     bool started;
++    bool fake_mode;
+ } j = {.lock = PTHREAD_MUTEX_INITIALIZER};
+ 
+ static _Thread_local GuestEnv* t_env;
+@@ -295,15 +296,119 @@ static jmethodID remap_method(JNIEnv* env, jmethodID id) {
      return id;
  }
  
@@ -867,7 +875,7 @@ index 43f22c4..ad5ea1c 100644
  /* FromReflectedMethod: the ID of a Method or Constructor, remapped as GetStaticMethodID's. Its signature is recorded
     from the object, for the calls with variable arguments */
  static void jni_from_reflected(CPU* c, void* data) {
-@@ -338,10 +442,38 @@ static void jni_variadic(CPU* c, void* data) {
+@@ -338,10 +443,38 @@ static void jni_variadic(CPU* c, void* data) {
      bool nonvirtual = !strncmp(name, "CallNonvirtual", 14);
      unsigned id_at = nonvirtual ? 3 : 2;
      jmethodID id = (jmethodID)(uintptr_t)X(id_at);
@@ -909,7 +917,7 @@ index 43f22c4..ad5ea1c 100644
      }
      GuestArgs a;
      if (va) args_from_va_list(&a, X(id_at + 1));
-@@ -410,6 +542,13 @@ static void jni_find_class(CPU* c, void* data) {
+@@ -410,6 +543,13 @@ static void jni_find_class(CPU* c, void* data) {
              (*env)->Throw(env, pending);
          }
      }
@@ -923,7 +931,7 @@ index 43f22c4..ad5ea1c 100644
      X(0) = (uint64_t)(uintptr_t)found;
  }
  
-@@ -450,7 +589,10 @@ static void jni_register_natives(CPU* c, void* data) {
+@@ -450,10 +590,16 @@ static void jni_register_natives(CPU* c, void* data) {
      char* cls = class_name(env, (jclass)(uintptr_t)X(1));
      const uint64_t* m = PTR(2);
      for (int64_t k = 0; cls && k < (int32_t)X(3); ++k) {
@@ -935,7 +943,13 @@ index 43f22c4..ad5ea1c 100644
          add_native(key, m[3 * k + 2]);
          free(key);
      }
-@@ -638,6 +780,7 @@ static void make_tables(void) {
++    if (j.fake_mode && cls && X(3) > 0) {
++        (*env)->RegisterNatives(env, (jclass)(uintptr_t)X(1), (const JNINativeMethod*)m, (jint)X(3));
++    }
+     free(cls);
+     X(0) = 0;
+ }
+@@ -638,6 +784,7 @@ static void make_tables(void) {
          const char* name = functions[i].name;
          BridgeHandler h = functions[i].variadic ? jni_variadic : jni_generic;
          if (!strcmp(name, "GetMethodID") || !strcmp(name, "GetStaticMethodID")) h = jni_get_method;
@@ -943,6 +957,126 @@ index 43f22c4..ad5ea1c 100644
          else if (!strcmp(name, "FromReflectedMethod")) h = jni_from_reflected;
          else if (!strcmp(name, "FindClass")) h = jni_find_class;
          else if (!strcmp(name, "RegisterNatives")) h = jni_register_natives;
+@@ -939,6 +1086,104 @@ static void JNICALL input_queue_key(JNIEnv* env, jclass unused, jlong queue, jin
+     arm32_input_key((uint32_t)queue, fields, down, time);
+ }
+ 
++void bridge_jni_set_fake_mode(bool on) {
++    j.fake_mode = on;
++}
++
++uint64_t bridge_jni_lookup_native(const char* key) {
++    return key ? native_function(key) : 0;
++}
++
++bool bridge_jni_load_direct(JNIEnv* env, const char* path, const char* library_dir, char* err, size_t err_size) {
++    jstring jpath = (*env)->NewStringUTF(env, path);
++    jstring jdir = library_dir ? (*env)->NewStringUTF(env, library_dir) : NULL;
++    jstring res = native_load(env, NULL, jpath, jdir);
++    if (jpath) (*env)->DeleteLocalRef(env, jpath);
++    if (jdir) (*env)->DeleteLocalRef(env, jdir);
++    if (res) {
++        const char* msg = (*env)->GetStringUTFChars(env, res, NULL);
++        if (err && err_size) snprintf(err, err_size, "%s", msg ? msg : "load failed");
++        if (msg) (*env)->ReleaseStringUTFChars(env, res, msg);
++        (*env)->DeleteLocalRef(env, res);
++        return false;
++    }
++    return true;
++}
++
++int32_t bridge_jni_invoke_guest(void* fn_ptr, JNIEnv* env, jobject this_or_cls, const char* sig, const jvalue* args,
++                                int32_t argc, jvalue* ret_out) {
++    if (!fn_ptr || !env || !sig) return -1;
++    uint64_t fn = (uint64_t)(uintptr_t)fn_ptr;
++    char result = 'V';
++    char* params = params_of(strchr(sig, '('), &result);
++    if (!params) return -1;
++    CPU* c = bridge_cpu();
++    uint64_t saved[32];
++    memcpy(saved, c->x, sizeof saved);
++    V128 saved_v[8];
++    memcpy(saved_v, c->v, sizeof saved_v);
++    uint64_t stack[64];
++    unsigned nx = 2, nv = 0, ns = 0;
++    int32_t ai = 0;
++    c->x[0] = (uint64_t)(uintptr_t)guest_env(env);
++    c->x[1] = (uint64_t)(uintptr_t)this_or_cls;
++    for (const char* p = params; *p && ns < 64; ++p) {
++        jvalue a = (args && ai < argc) ? args[ai] : (jvalue){0};
++        ++ai;
++        uint64_t v = 0;
++        bool floating = (*p == 'F' || *p == 'D');
++        switch (*p) {
++        case 'Z': v = a.z ? 1 : 0; break;
++        case 'B': v = (uint64_t)(int64_t)a.b; break;
++        case 'C': v = (uint64_t)a.c; break;
++        case 'S': v = (uint64_t)(int64_t)a.s; break;
++        case 'I': v = (uint64_t)(int64_t)a.i; break;
++        case 'J': v = (uint64_t)a.j; break;
++        case 'F': memcpy(&v, &a.f, 4); break;
++        case 'D': memcpy(&v, &a.d, 8); break;
++        case 'L': v = (uint64_t)(uintptr_t)a.l; break;
++        default: break;
++        }
++        if (floating && nv < 8) {
++            memset(&c->v[nv], 0, sizeof c->v[nv]);
++            memcpy(&c->v[nv++].d[0], &v, 8);
++        } else if (!floating && nx < 8) {
++            c->x[nx++] = v;
++        } else {
++            stack[ns++] = v;
++        }
++    }
++    free(params);
++    uint64_t sp = c->x[31];
++    if (ns) {
++        c->x[31] = (sp - 8 * ns) & ~(uint64_t)15;
++        memcpy((void*)(uintptr_t)c->x[31], stack, 8 * ns);
++    }
++    ++t_app_calls;
++    bridge_call(fn, NULL, 0);
++    --t_app_calls;
++    c->x[31] = sp;
++    if (ret_out) {
++        memset(ret_out, 0, sizeof *ret_out);
++        uint64_t r = c->x[0];
++        switch (result) {
++        case 'Z': ret_out->z = (r & 0xff) != 0 ? JNI_TRUE : JNI_FALSE; break;
++        case 'B': ret_out->b = (jbyte)r; break;
++        case 'C': ret_out->c = (jchar)r; break;
++        case 'S': ret_out->s = (jshort)r; break;
++        case 'I': ret_out->i = (jint)r; break;
++        case 'J': ret_out->j = (jlong)r; break;
++        case 'F': memcpy(&ret_out->f, &c->v[0].s[0], 4); break;
++        case 'D': memcpy(&ret_out->d, &c->v[0].d[0], 8); break;
++        case 'L': ret_out->l = (jobject)(uintptr_t)r; break;
++        default: break;
++        }
++    }
++    memcpy(c->x, saved, sizeof saved);
++    memcpy(c->v, saved_v, sizeof saved_v);
++    return 0;
++}
++
+ bool android_bridge_register(JNIEnv* env) {
+     static const JNINativeMethod methods[] = {
+         {(char*)"activityCreate",
+diff --git a/src/android/bridge/jni.h b/src/android/bridge/jni.h
+index ab327ae..557e790 100644
+--- a/src/android/bridge/jni.h
++++ b/src/android/bridge/jni.h
+@@ -22,4 +22,10 @@ size_t bridge_art_utf8(const jchar* units, size_t n, unsigned char* out);
+ /* n bytes of modified UTF-8 as UTF-16 units into units (room for n): their count. A 4-byte sequence is a surrogate
+    pair, as ART reads it */
+ size_t bridge_art_units(const unsigned char* bytes, size_t n, jchar* units);
++/* JVM-free jni_fake mode helpers */
++void bridge_jni_set_fake_mode(bool on);
++bool bridge_jni_load_direct(JNIEnv* env, const char* path, const char* library_dir, char* err, size_t err_size);
++uint64_t bridge_jni_lookup_native(const char* key);
++int32_t bridge_jni_invoke_guest(void* fn_ptr, JNIEnv* env, jobject this_or_cls, const char* sig, const jvalue* args,
++                                int32_t argc, jvalue* ret_out);
+ #endif
 diff --git a/src/android/framework/android/app/GameManager.java b/src/android/framework/android/app/GameManager.java
 new file mode 100644
 index 0000000..175a176
@@ -1866,10 +2000,119 @@ index 611e573..457a8c3 100644
              java.util.List<android.graphics.Bitmap> bitmaps = frame.bitmaps();
              int n = bitmaps.size();
 diff --git a/src/android/hwui/render.c b/src/android/hwui/render.c
-index 67a70dd..6d8d418 100644
+index 67a70dd..acc568e 100644
 --- a/src/android/hwui/render.c
 +++ b/src/android/hwui/render.c
-@@ -2250,11 +2250,20 @@ static void JNICALL native_present(JNIEnv* env, jclass unused, jint width, jint
+@@ -2094,6 +2094,108 @@ static void render(void) {
+ 
+ /* ---- the natives of snx.android.ui.Window ---- */
+ 
++static void (*g_text_cb)(const char* utf8, int special_key);
++static bool g_text_input_active;
++
++void android_render_set_text_callback(void (*cb)(const char* utf8, int special_key)) {
++    g_text_cb = cb;
++}
++
++void android_render_text_input(bool enable) {
++    g_text_input_active = enable;
++    if (!r.host.window) return;
++    if (enable) SDL_StartTextInput(r.host.window);
++    else SDL_StopTextInput(r.host.window);
++}
++
++bool android_render_open_direct(int width, int height, const char* title) {
++    if (r.up) return true;
++    return start(width, height, title ? title : "ScarletNX Android");
++}
++
++int android_render_poll_direct(float* out, int max_events) {
++    hle_android_looper_poll();
++    if (!r.host.window || !out || max_events <= 0) return 0;
++    int room = max_events > 64 ? 64 : max_events;
++    int n = 0;
++    int lw = 0, lh = 0, pw = 0, ph = 0, aw = 0, ah = 0;
++    SDL_GetWindowSize(r.host.window, &lw, &lh);
++    SDL_GetWindowSizeInPixels(r.host.window, &pw, &ph);
++    hle_android_window(&aw, &ah);
++    int tw = aw > 0 ? aw : (pw > 0 ? pw : r.width);
++    int th = ah > 0 ? ah : (ph > 0 ? ph : r.height);
++    float sx = (lw > 0 && tw > 0) ? (float)tw / (float)lw : 1.0f;
++    float sy = (lh > 0 && th > 0) ? (float)th / (float)lh : 1.0f;
++    SDL_Event e;
++    while (n < room && SDL_PollEvent(&e)) {
++        float* v = out + 8 * n;
++        memset(v, 0, 8 * sizeof *v);
++        switch (e.type) {
++        case SDL_EVENT_MOUSE_BUTTON_DOWN:
++        case SDL_EVENT_MOUSE_BUTTON_UP:
++            if (e.button.button != SDL_BUTTON_LEFT) continue;
++            v[0] = 1, v[1] = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? 0 : 1;
++            v[2] = e.button.x * sx, v[3] = e.button.y * sy;
++            break;
++        case SDL_EVENT_MOUSE_MOTION:
++            if (!(e.motion.state & SDL_BUTTON_LMASK)) continue;
++            v[0] = 1, v[1] = 2, v[2] = e.motion.x * sx, v[3] = e.motion.y * sy;
++            break;
++        case SDL_EVENT_FINGER_DOWN:
++        case SDL_EVENT_FINGER_UP:
++        case SDL_EVENT_FINGER_MOTION:
++            v[0] = 1;
++            v[1] = e.type == SDL_EVENT_FINGER_DOWN ? 0 : e.type == SDL_EVENT_FINGER_UP ? 1 : 2;
++            v[2] = e.tfinger.x * (float)tw;
++            v[3] = e.tfinger.y * (float)th;
++            break;
++        case SDL_EVENT_KEY_DOWN:
++            if (e.key.key == SDLK_F11 ||
++                ((e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) && (e.key.mod & SDL_KMOD_ALT))) {
++                bool fs = (SDL_GetWindowFlags(r.host.window) & SDL_WINDOW_FULLSCREEN) != 0;
++                SDL_SetWindowFullscreen(r.host.window, !fs);
++                if (fs) SDL_RestoreWindow(r.host.window);
++                continue;
++            }
++            if (g_text_input_active && g_text_cb) {
++                if (e.key.key == SDLK_BACKSPACE) { g_text_cb(NULL, 1); continue; }
++                if (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) { g_text_cb(NULL, 2); continue; }
++                if (e.key.key == SDLK_ESCAPE) { g_text_cb(NULL, 3); continue; }
++            }
++            /* fall through */
++        case SDL_EVENT_KEY_UP:
++            v[0] = 2, v[1] = e.type == SDL_EVENT_KEY_DOWN ? 0 : 1;
++            v[4] = (float)e.key.key, v[5] = (float)e.key.mod;
++            break;
++        case SDL_EVENT_TEXT_INPUT:
++            if (g_text_input_active && g_text_cb && e.text.text[0]) {
++                g_text_cb(e.text.text, 0);
++            }
++            continue;
++        case SDL_EVENT_WINDOW_MAXIMIZED:
++            if (!(SDL_GetWindowFlags(r.host.window) & SDL_WINDOW_FULLSCREEN)) {
++                SDL_SetWindowFullscreen(r.host.window, true);
++            }
++            continue;
++        case SDL_EVENT_WINDOW_RESIZED:
++        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
++        case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
++        case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
++            SDL_GetWindowSizeInPixels(r.host.window, &pw, &ph);
++            v[0] = 3, v[2] = (float)(pw > 0 ? pw : r.width), v[3] = (float)(ph > 0 ? ph : r.height);
++            break;
++        case SDL_EVENT_QUIT:
++        case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
++            v[0] = 4;
++            break;
++        default:
++            continue;
++        }
++        ++n;
++    }
++    return n;
++}
++
+ static jboolean JNICALL native_open(JNIEnv* env, jclass unused, jint width, jint height, jstring title) {
+     (void)unused;
+     if (r.up) return JNI_TRUE;
+@@ -2250,11 +2352,20 @@ static void JNICALL native_present(JNIEnv* env, jclass unused, jint width, jint
     unused), the count of them. Kinds: 1 a pointer, 2 a key, 3 a size, 4 the window closed */
  static jint JNICALL native_poll(JNIEnv* env, jclass unused, jfloatArray out) {
      (void)unused;
@@ -1890,7 +2133,7 @@ index 67a70dd..6d8d418 100644
      SDL_Event e;
      while (n < room && SDL_PollEvent(&e)) {
          jfloat* v = events + 8 * n;
-@@ -2264,13 +2273,31 @@ static jint JNICALL native_poll(JNIEnv* env, jclass unused, jfloatArray out) {
+@@ -2264,13 +2375,31 @@ static jint JNICALL native_poll(JNIEnv* env, jclass unused, jfloatArray out) {
          case SDL_EVENT_MOUSE_BUTTON_UP:
              if (e.button.button != SDL_BUTTON_LEFT) continue;
              v[0] = 1, v[1] = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? 0 : 1;
@@ -1924,7 +2167,7 @@ index 67a70dd..6d8d418 100644
          case SDL_EVENT_KEY_UP:
              v[0] = 2, v[1] = e.type == SDL_EVENT_KEY_DOWN ? 0 : 1;
              v[4] = (jfloat)e.key.key, v[5] = (jfloat)e.key.mod;
-@@ -2292,7 +2319,22 @@ static jint JNICALL native_poll(JNIEnv* env, jclass unused, jfloatArray out) {
+@@ -2292,7 +2421,22 @@ static jint JNICALL native_poll(JNIEnv* env, jclass unused, jfloatArray out) {
              }
              continue;
          }
@@ -1947,8 +2190,523 @@ index 67a70dd..6d8d418 100644
              v[0] = 3, v[2] = (jfloat)e.window.data1, v[3] = (jfloat)e.window.data2;
              break;
          case SDL_EVENT_QUIT:
+diff --git a/src/android/hwui/render.h b/src/android/hwui/render.h
+index e28a682..e97a0c0 100644
+--- a/src/android/hwui/render.h
++++ b/src/android/hwui/render.h
+@@ -15,4 +15,9 @@ const HleWindowHost* android_render_host(void);
+ void android_render_set_options(bool headless, const char* shot, const char* shot_frames);
+ /* the renderer's device and window gone, when the app has ended */
+ void android_render_close(void);
++/* Direct C entrypoints for JVM-free jni_fake mode */
++bool android_render_open_direct(int width, int height, const char* title);
++int android_render_poll_direct(float* out, int max_events);
++void android_render_text_input(bool enable);
++void android_render_set_text_callback(void (*cb)(const char* utf8, int special_key));
+ #endif
+diff --git a/src/android/runtime/jni_fake.h b/src/android/runtime/jni_fake.h
+new file mode 100644
+index 0000000..c119b59
+--- /dev/null
++++ b/src/android/runtime/jni_fake.h
+@@ -0,0 +1,121 @@
++#ifndef JNI_FAKE_H
++#define JNI_FAKE_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* Standard JNI primitive types */
++typedef uint8_t  jf_boolean;
++typedef int8_t   jf_byte;
++typedef uint16_t jf_char;
++typedef int16_t  jf_short;
++typedef int32_t  jf_int;
++typedef int64_t  jf_long;
++typedef float    jf_float;
++typedef double   jf_double;
++typedef int32_t  jf_size;
++
++typedef void*    jf_object;
++typedef void*    jf_class;
++typedef void*    jf_string;
++typedef void*    jf_array;
++typedef void*    jf_throwable;
++typedef const void* jf_method_id;
++typedef const void* jf_field_id;
++
++typedef union jf_value {
++    jf_boolean z;
++    jf_byte    b;
++    jf_char    c;
++    jf_short   s;
++    jf_int     i;
++    jf_long    j;
++    jf_float   f;
++    jf_double  d;
++    jf_object  l;
++} jf_value;
++
++typedef struct jf_native_method {
++    const char* name;
++    const char* signature;
++    void*       fn_ptr;
++} jf_native_method;
++
++/* Host configuration passed from ScarletNX */
++typedef struct JniFakeConfig {
++    const char* package_name;
++    const char* data_dir;
++    const char* cache_dir;
++    const char* external_files_dir;
++    const char* apk_path;
++    const char* webview_socket_path;
++    int32_t     display_width;
++    int32_t     display_height;
++    int32_t     display_dpi;
++    float       refresh_rate;
++} JniFakeConfig;
++
++/* Optional host callbacks provided by ScarletNX native core */
++typedef struct JniFakeCallbacks {
++    bool (*load_library)(const char* name);
++    int32_t (*invoke_guest_native)(
++        void* fn_ptr,
++        void* env,
++        void* this_or_class,
++        const char* signature,
++        const jf_value* args,
++        int32_t argc,
++        jf_value* ret_out
++    );
++    void (*soft_input_show)(const char* initial_text, int32_t input_type, bool multiline);
++    void (*soft_input_hide)(void);
++    void (*log_message)(int32_t level, const char* tag, const char* msg);
++    /* Optional FFmpeg MediaCodec bridge hooks (NULL -> software stub) */
++    void* (*mc_create)(const char* mime);
++    int32_t (*mc_configure)(void* decoder, int32_t width, int32_t height);
++    int32_t (*mc_queue_input)(void* decoder, const uint8_t* data, size_t len, int64_t pts_us, int32_t flags);
++    int32_t (*mc_dequeue_output)(
++        void* decoder,
++        uint8_t** out_planes,
++        int32_t* out_strides,
++        int32_t* out_sizes,
++        int32_t* out_width,
++        int32_t* out_height,
++        int64_t* out_pts_us
++    );
++    void (*mc_release_frame)(void* decoder, int32_t frame_index);
++    void (*mc_destroy)(void* decoder);
++    /* Optional APK asset reader (returns malloc'd buffer freed via free_asset) */
++    uint8_t* (*read_asset)(const char* asset_path, size_t* out_size);
++    void (*free_asset)(uint8_t* ptr);
++} JniFakeCallbacks;
++
++/* Lifecycle */
++int32_t jni_fake_init(const JniFakeConfig* cfg, const JniFakeCallbacks* cbs);
++void    jni_fake_shutdown(void);
++
++/* Obtain standard JavaVM* and JNIEnv* pointers (binary-compatible with jni.h) */
++void*   jni_fake_get_vm(void);
++void*   jni_fake_get_env(void);
++
++/* Update dynamic display metrics (e.g. window resize / monitor switch) */
++void    jni_fake_update_display(int32_t width, int32_t height, int32_t dpi, float refresh_rate);
++
++/* Unity 6 host-side event helpers */
++void    jni_fake_unity_on_surface(void* native_window_ptr);
++bool    jni_fake_unity_render_frame(void);
++bool    jni_fake_unity_inject_touch(int32_t action, int32_t pointer_id, float x, float y, int64_t event_time_ms);
++bool    jni_fake_unity_inject_key(int32_t action, int32_t key_code, int32_t meta_state);
++void    jni_fake_unity_set_input_text(const char* text, bool closed);
++void    jni_fake_unity_send_message(const char* game_object, const char* method, const char* message);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* JNI_FAKE_H */
+diff --git a/src/android/runtime/jni_fake_runner.c b/src/android/runtime/jni_fake_runner.c
+new file mode 100644
+index 0000000..afd350c
+--- /dev/null
++++ b/src/android/runtime/jni_fake_runner.c
+@@ -0,0 +1,352 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   Copyright 2026 the ScarletNX contributors */
++#include "android/runtime/jni_fake_runner.h"
++#include "android/runtime/jni_fake.h"
++#include "android/runtime/mediacodec_jni.h"
++#include "android/runtime/app.h"
++#include "android/bridge/hle_assets.h"
++#include "android/bridge/jni.h"
++#include "android/hwui/render.h"
++#include "common/platform/dl.h"
++#include "common/utilities/common.h"
++#include <jni.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <SDL3/SDL.h>
++#include <time.h>
++#include <unistd.h>
++
++typedef int32_t (*FnInit)(const JniFakeConfig*, const JniFakeCallbacks*);
++typedef void (*FnShutdown)(void);
++typedef void* (*FnGetVm)(void);
++typedef void* (*FnGetEnv)(void);
++typedef void (*FnUpdateDisplay)(int32_t, int32_t, int32_t, float);
++typedef void (*FnOnSurface)(void*);
++typedef bool (*FnRenderFrame)(void);
++typedef bool (*FnInjectTouch)(int32_t, int32_t, float, float, int64_t);
++typedef bool (*FnInjectKey)(int32_t, int32_t, int32_t);
++typedef void (*FnSetInputText)(const char*, bool);
++typedef void (*FnSendMessage)(const char*, const char*, const char*);
++
++typedef struct {
++    void* lib;
++    FnInit init;
++    FnShutdown shutdown;
++    FnGetVm get_vm;
++    FnGetEnv get_env;
++    FnUpdateDisplay update_display;
++    FnOnSurface on_surface;
++    FnRenderFrame render_frame;
++    FnInjectTouch inject_touch;
++    FnInjectKey inject_key;
++    FnSetInputText set_input_text;
++    FnSendMessage send_message;
++    const char* lib_dir;
++    char text_buf[4096];
++    bool text_active;
++} JniFakeState;
++
++static JniFakeState g_jf;
++
++static void* open_jni_fake_lib(const char* argv0, char* err, size_t err_size) {
++    const char* env_path = getenv("SNX_JNI_FAKE_LIB");
++    const char* candidates[4] = {NULL, NULL, NULL, NULL};
++    size_t n = 0;
++    if (env_path && env_path[0]) candidates[n++] = env_path;
++
++    char* exe = snx_executable(argv0);
++    char* folder = exe ? snx_dirname(exe) : NULL;
++    char* beside = folder ? snx_path_join(folder, "libjni_fake.so") : NULL;
++    if (beside) candidates[n++] = beside;
++    candidates[n++] = "./jni_fake/target/release/libjni_fake.so";
++    candidates[n++] = "/opt/scarletnx/libjni_fake.so";
++
++    void* lib = NULL;
++    for (size_t i = 0; i < n; ++i) {
++        if (candidates[i] && snx_is_file(candidates[i])) {
++            lib = plat_dl_open(candidates[i]);
++            if (lib) {
++                fprintf(stderr, "scarletnx-android: loaded jni_fake from %s\n", candidates[i]);
++                break;
++            }
++            snprintf(err, err_size, "dlopen(%s) failed: %s", candidates[i], plat_dl_error());
++        }
++    }
++    if (!lib && !err[0]) {
++        snprintf(err, err_size,
++                 "libjni_fake.so not found (set SNX_JNI_FAKE_LIB or place beside scarletnx-android)");
++    }
++    free(beside);
++    free(folder);
++    free(exe);
++    return lib;
++}
++
++static bool cb_load_library(const char* name) {
++    if (!name || !name[0] || !g_jf.lib_dir || !g_jf.get_env) return false;
++    JNIEnv* env = (JNIEnv*)g_jf.get_env();
++    char* path = NULL;
++    if (strchr(name, '/')) {
++        path = snx_format("%s", name);
++    } else if (!strncmp(name, "lib", 3) && strstr(name, ".so")) {
++        path = snx_path_join(g_jf.lib_dir, name);
++    } else {
++        char* fname = snx_format("lib%s.so", name);
++        path = fname ? snx_path_join(g_jf.lib_dir, fname) : NULL;
++        free(fname);
++    }
++    if (!path) return false;
++    char err[512] = {0};
++    bool ok = bridge_jni_load_direct(env, path, g_jf.lib_dir, err, sizeof err);
++    if (!ok) {
++        fprintf(stderr, "scarletnx-jni-fake: load_library(%s) failed: %s\n", path, err);
++    }
++    free(path);
++    return ok;
++}
++
++static int32_t cb_invoke_guest_native(void* fn_ptr, void* env_ptr, void* this_or_class, const char* signature,
++                                      const jf_value* args, int32_t argc, jf_value* ret_out) {
++    JNIEnv* env = env_ptr ? (JNIEnv*)env_ptr : (JNIEnv*)g_jf.get_env();
++    return bridge_jni_invoke_guest(fn_ptr, env, (jobject)this_or_class, signature, (const jvalue*)args, argc,
++                                   (jvalue*)ret_out);
++}
++
++static uint8_t* cb_read_asset(const char* asset_path, size_t* out_size) {
++    if (out_size) *out_size = 0;
++    const AndroidAssets* assets = android_app_assets();
++    if (!assets || !assets->read || !asset_path) return NULL;
++    size_t sz = 0;
++    unsigned char* bytes = assets->read(asset_path, &sz);
++    if (out_size) *out_size = sz;
++    if (bytes) {
++        fprintf(stderr, "scarletnx-jni-fake: AssetManager.open(%s) -> %zu bytes\n", asset_path, sz);
++    }
++    return (uint8_t*)bytes;
++}
++
++static void cb_free_asset(uint8_t* ptr) {
++    free(ptr);
++}
++
++static void cb_soft_input_show(const char* initial, int32_t input_type, bool multiline) {
++    (void)input_type;
++    (void)multiline;
++    snprintf(g_jf.text_buf, sizeof g_jf.text_buf, "%s", initial ? initial : "");
++    g_jf.text_active = true;
++    android_render_text_input(true);
++}
++
++static void cb_soft_input_hide(void) {
++    g_jf.text_active = false;
++    android_render_text_input(false);
++}
++
++static void on_text_event(const char* utf8, int special_key) {
++    if (!g_jf.set_input_text) return;
++    if (special_key == 0 && utf8) {
++        size_t cur = strlen(g_jf.text_buf);
++        size_t add = strlen(utf8);
++        if (cur + add + 1 < sizeof g_jf.text_buf) {
++            memcpy(g_jf.text_buf + cur, utf8, add + 1);
++        }
++        g_jf.set_input_text(g_jf.text_buf, false);
++    } else if (special_key == 1) {
++        size_t len = strlen(g_jf.text_buf);
++        while (len > 0 && ((unsigned char)g_jf.text_buf[len - 1] & 0xC0) == 0x80) --len;
++        if (len > 0) --len;
++        g_jf.text_buf[len] = '\0';
++        g_jf.set_input_text(g_jf.text_buf, false);
++    } else if (special_key == 2 || special_key == 3) {
++        g_jf.text_active = false;
++        android_render_text_input(false);
++        g_jf.set_input_text(g_jf.text_buf, true);
++    }
++}
++
++static void cb_log_message(int32_t level, const char* tag, const char* msg) {
++    (void)level;
++    fprintf(stderr, "[jni_fake/%s] %s\n", tag ? tag : "?", msg ? msg : "");
++}
++
++static int64_t now_ms(void) {
++    struct timespec ts;
++    timespec_get(&ts, TIME_UTC);
++    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++}
++
++int android_jni_fake_run(const char* argv0, const AndroidInstall* install, int win_w, int win_h, bool headless) {
++    memset(&g_jf, 0, sizeof g_jf);
++    char err[512] = {0};
++    g_jf.lib = open_jni_fake_lib(argv0, err, sizeof err);
++    if (!g_jf.lib) {
++        fprintf(stderr, "scarletnx-android: %s\n", err);
++        return 1;
++    }
++
++    g_jf.init = (FnInit)(size_t)plat_dl_sym(g_jf.lib, "jni_fake_init");
++    g_jf.shutdown = (FnShutdown)(size_t)plat_dl_sym(g_jf.lib, "jni_fake_shutdown");
++    g_jf.get_vm = (FnGetVm)(size_t)plat_dl_sym(g_jf.lib, "jni_fake_get_vm");
++    g_jf.get_env = (FnGetEnv)(size_t)plat_dl_sym(g_jf.lib, "jni_fake_get_env");
++    g_jf.update_display = (FnUpdateDisplay)(size_t)plat_dl_sym(g_jf.lib, "jni_fake_update_display");
++    g_jf.on_surface = (FnOnSurface)(size_t)plat_dl_sym(g_jf.lib, "jni_fake_unity_on_surface");
++    g_jf.render_frame = (FnRenderFrame)(size_t)plat_dl_sym(g_jf.lib, "jni_fake_unity_render_frame");
++    g_jf.inject_touch = (FnInjectTouch)(size_t)plat_dl_sym(g_jf.lib, "jni_fake_unity_inject_touch");
++    g_jf.inject_key = (FnInjectKey)(size_t)plat_dl_sym(g_jf.lib, "jni_fake_unity_inject_key");
++    g_jf.set_input_text = (FnSetInputText)(size_t)plat_dl_sym(g_jf.lib, "jni_fake_unity_set_input_text");
++    g_jf.send_message = (FnSendMessage)(size_t)plat_dl_sym(g_jf.lib, "jni_fake_unity_send_message");
++
++    if (!g_jf.init || !g_jf.get_vm || !g_jf.get_env || !g_jf.on_surface || !g_jf.render_frame) {
++        fprintf(stderr, "scarletnx-android: libjni_fake.so missing required symbols\n");
++        return 1;
++    }
++
++    g_jf.lib_dir = install->library_dir;
++    if (win_w <= 0) win_w = 1440;
++    if (win_h <= 0) win_h = 810;
++
++    char* files_dir = snx_path_join(install->data_dir, "files");
++    char* cache_dir = snx_path_join(install->data_dir, "cache");
++    char* ext_dir = snx_path_join(install->data_dir, "external");
++
++    JniFakeConfig cfg = {0};
++    cfg.package_name = install->package;
++    cfg.data_dir = files_dir ? files_dir : install->data_dir;
++    cfg.cache_dir = cache_dir ? cache_dir : install->data_dir;
++    cfg.external_files_dir = ext_dir ? ext_dir : install->data_dir;
++    cfg.apk_path = install->base;
++    cfg.webview_socket_path = getenv("SNX_WEBVIEW_SOCK");
++    cfg.display_width = win_w;
++    cfg.display_height = win_h;
++    cfg.display_dpi = 320;
++    cfg.refresh_rate = 60.0f;
++
++    JniFakeCallbacks cbs = {0};
++    cbs.load_library = cb_load_library;
++    cbs.invoke_guest_native = cb_invoke_guest_native;
++    cbs.soft_input_show = cb_soft_input_show;
++    cbs.soft_input_hide = cb_soft_input_hide;
++    cbs.log_message = cb_log_message;
++    cbs.mc_create = android_mc_create;
++    cbs.mc_configure = android_mc_configure;
++    cbs.mc_queue_input = android_mc_queue_input;
++    cbs.mc_dequeue_output = android_mc_dequeue_output;
++    cbs.mc_release_frame = android_mc_release_frame;
++    cbs.mc_destroy = android_mc_destroy;
++    cbs.read_asset = cb_read_asset;
++    cbs.free_asset = cb_free_asset;
++
++    g_jf.init(&cfg, &cbs);
++    bridge_jni_set_fake_mode(true);
++
++    JNIEnv* env = (JNIEnv*)g_jf.get_env();
++    fprintf(stderr, "scarletnx-jni-fake: initialized JVM-free runtime (%s, %dx%d, headless=%d)\n",
++            install->package, win_w, win_h, headless ? 1 : 0);
++
++    /* 1. Open SDL3/Vulkan window (or headless Vulkan device) */
++    android_render_set_text_callback(on_text_event);
++    if (!android_render_open_direct(win_w, win_h, install->package)) {
++        fprintf(stderr, "scarletnx-jni-fake: failed to open Vulkan renderer\n");
++        free(files_dir);
++        free(cache_dir);
++        free(ext_dir);
++        return 1;
++    }
++
++    /* 2. Load libmain.so -> triggers JNI_OnLoad & registers NativeLoader.load */
++    char* main_so = snx_path_join(install->library_dir, "libmain.so");
++    fprintf(stderr, "scarletnx-jni-fake: loading %s\n", main_so ? main_so : "(null)");
++    if (!main_so || !bridge_jni_load_direct(env, main_so, install->library_dir, err, sizeof err)) {
++        fprintf(stderr, "scarletnx-jni-fake: failed to load libmain.so: %s\n", err);
++        free(main_so);
++        free(files_dir);
++        free(cache_dir);
++        free(ext_dir);
++        return 1;
++    }
++    free(main_so);
++
++    /* 3. Call NativeLoader.load(library_dir) -> loads libunity.so + libil2cpp.so and registers all Unity natives */
++    uint64_t nl_load = bridge_jni_lookup_native("Lcom/unity3d/player/NativeLoader;.load(Ljava/lang/String;)Z");
++    if (nl_load) {
++        jclass nl_cls = (*env)->FindClass(env, "com/unity3d/player/NativeLoader");
++        jstring dir_str = (*env)->NewStringUTF(env, install->library_dir);
++        jvalue arg = {.l = dir_str};
++        jvalue ret = {0};
++        fprintf(stderr, "scarletnx-jni-fake: calling NativeLoader.load(%s)\n", install->library_dir);
++        bridge_jni_invoke_guest((void*)(uintptr_t)nl_load, env, nl_cls, "(Ljava/lang/String;)Z", &arg, 1, &ret);
++        fprintf(stderr, "scarletnx-jni-fake: NativeLoader.load returned %d\n", (int)ret.z);
++    } else {
++        fprintf(stderr, "scarletnx-jni-fake: NativeLoader.load not registered; loading libunity.so directly\n");
++        cb_load_library("unity");
++    }
++
++    /* 4. Call UnityPlayer.initJni(activity, 0) on a UnityPlayerForActivityOrService instance */
++    uint64_t init_jni = bridge_jni_lookup_native("Lcom/unity3d/player/UnityPlayer;.initJni(Landroid/content/Context;I)V");
++    if (init_jni) {
++        jclass up_cls = (*env)->FindClass(env, "com/unity3d/player/UnityPlayer");
++        jclass up_act_cls = (*env)->FindClass(env, "com/unity3d/player/UnityPlayerForActivityOrService");
++        jobject player = up_act_cls ? (*env)->AllocObject(env, up_act_cls) : NULL;
++        jfieldID act_fid = (*env)->GetStaticFieldID(env, up_cls, "currentActivity", "Landroid/app/Activity;");
++        jobject activity = act_fid ? (*env)->GetStaticObjectField(env, up_cls, act_fid) : NULL;
++        jvalue args[2] = {{.l = activity}, {.i = 0}};
++        jvalue ret = {0};
++        fprintf(stderr, "scarletnx-jni-fake: calling UnityPlayer.initJni(player=%p, activity=%p, 0)\n",
++                (void*)player, (void*)activity);
++        bridge_jni_invoke_guest((void*)(uintptr_t)init_jni, env, player ? player : up_cls,
++                                "(Landroid/content/Context;I)V", args, 2, &ret);
++        fprintf(stderr, "scarletnx-jni-fake: UnityPlayer.initJni returned\n");
++    }
++
++    /* 5. Attach Surface and start Unity rendering */
++    fprintf(stderr, "scarletnx-jni-fake: attaching surface & resuming Unity\n");
++    g_jf.on_surface((void*)(uintptr_t)1);
++
++    /* 6. Main event + render loop */
++    bool running = true;
++    int max_frames = 0;
++    const char* max_f_env = getenv("SNX_JNI_FAKE_MAX_FRAMES");
++    if (max_f_env && max_f_env[0]) max_frames = atoi(max_f_env);
++
++    int frame = 0;
++    while (running) {
++        float evs[8 * 64];
++        int n = android_render_poll_direct(evs, 64);
++        for (int i = 0; i < n; ++i) {
++            float* v = evs + 8 * i;
++            int kind = (int)v[0];
++            if (kind == 4) {
++                running = false;
++                break;
++            } else if (kind == 1 && g_jf.inject_touch) {
++                g_jf.inject_touch((int32_t)v[1], 0, v[2], v[3], now_ms());
++            } else if (kind == 2 && g_jf.inject_key) {
++                g_jf.inject_key((int32_t)v[1], (int32_t)v[4], (int32_t)v[5]);
++            } else if (kind == 3 && g_jf.update_display) {
++                g_jf.update_display((int32_t)v[2], (int32_t)v[3], 320, 60.0f);
++            }
++        }
++        if (!running) break;
++
++        bool ok = g_jf.render_frame();
++        ++frame;
++        if (frame == 1 || frame % 60 == 0) {
++            fprintf(stderr, "scarletnx-jni-fake: frame %d (render_frame=%d)\n", frame, ok ? 1 : 0);
++        }
++        if (max_frames > 0 && frame >= max_frames) {
++            fprintf(stderr, "scarletnx-jni-fake: reached SNX_JNI_FAKE_MAX_FRAMES=%d, exiting cleanly\n", max_frames);
++            break;
++        }
++        SDL_Delay(4);
++    }
++
++    fflush(stderr);
++    android_render_close();
++    _exit(0);
++    free(files_dir);
++    free(cache_dir);
++    free(ext_dir);
++    return 0;
++}
+diff --git a/src/android/runtime/jni_fake_runner.h b/src/android/runtime/jni_fake_runner.h
+new file mode 100644
+index 0000000..b0c6c72
+--- /dev/null
++++ b/src/android/runtime/jni_fake_runner.h
+@@ -0,0 +1,10 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   Copyright 2026 the ScarletNX contributors */
++#ifndef SNX_ANDROID_JNI_FAKE_RUNNER_H
++#define SNX_ANDROID_JNI_FAKE_RUNNER_H
++#include "android/runtime/install.h"
++#include <stdbool.h>
++
++/* Run an installed Android app using the JVM-free Rust libjni_fake.so runtime. */
++int android_jni_fake_run(const char* argv0, const AndroidInstall* install, int win_w, int win_h, bool headless);
++#endif
 diff --git a/src/android/runtime/main.c b/src/android/runtime/main.c
-index 3157278..a953d6a 100644
+index 3157278..1109a33 100644
 --- a/src/android/runtime/main.c
 +++ b/src/android/runtime/main.c
 @@ -6,6 +6,7 @@
@@ -1959,7 +2717,12 @@ index 3157278..a953d6a 100644
  #include "android/runtime/main.h"
  #include "android/dex/translate.h"
  #include "android/res/asset_jni.h"
-@@ -26,6 +27,7 @@
+@@ -22,10 +23,12 @@
+ #include "android/runtime/fds.h"
+ #include "android/runtime/install.h"
+ #include "android/runtime/jvm.h"
++#include "android/runtime/jni_fake_runner.h"
+ #include "common/utilities/cli.h"
  #include "common/utilities/config_file.h"
  #include "common/utilities/common.h"
  #include "common/utilities/zip.h"
@@ -1967,7 +2730,7 @@ index 3157278..a953d6a 100644
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
-@@ -206,7 +208,7 @@ static void run_app(Run* run) {
+@@ -206,7 +209,7 @@ static void run_app(Run* run) {
      if (!android_app_register(env) || !android_xml_register(env) || !android_assets_register(env) ||
          !android_sqlite_register(env) || !android_text_register(env) || !android_image_register(env) ||
          !android_render_register(env) || !android_bridge_register(env) || !android_egl_register(env) ||
@@ -1976,7 +2739,40 @@ index 3157278..a953d6a 100644
          return;
      jclass main_class = (*env)->FindClass(env, "snx/android/Main");
      jmethodID main = main_class ? (*env)->GetStaticMethodID(env, main_class, "main", "([Ljava/lang/String;)V") : NULL;
-@@ -309,24 +311,58 @@ static int run_apk(const char* argv0, const char* apk, const char* framework, ch
+@@ -291,6 +294,32 @@ static int run_apk(const char* argv0, const char* apk, const char* framework, ch
+         android_install_free(&install);
+         return 1;
+     }
++    bool use_jni_fake = (getenv("SNX_JNI_FAKE") && !strcmp(getenv("SNX_JNI_FAKE"), "1"));
++    for (size_t i = 0; i < option_count; ++i)
++        if (options[i] && !strcmp(options[i], "-Dsnx.android.no_jvm=true")) use_jni_fake = true;
++    if (use_jni_fake) {
++        bool online = network_online();
++        hle_set_network(online);
++        fprintf(stderr, "scarletnx-android: the network is %s (the Network setting)\n", online ? "on" : "off");
++        bool is_headless = false;
++        for (size_t i = 0; i < option_count; ++i)
++            if (options[i] && !strcmp(options[i], "-Dsnx.android.headless=true")) is_headless = true;
++        int win_w = 1440, win_h = 810;
++        if (!is_headless && SDL_InitSubSystem(SDL_INIT_VIDEO)) {
++            SDL_DisplayID disp = SDL_GetPrimaryDisplay();
++            const SDL_DisplayMode* dm = disp ? SDL_GetDesktopDisplayMode(disp) : NULL;
++            if (dm && dm->w > 0 && dm->h > 0) {
++                int long_side = dm->w >= dm->h ? dm->w : dm->h;
++                int short_side = dm->w >= dm->h ? dm->h : dm->w;
++                win_w = (long_side * 3) / 4;
++                win_h = (short_side * 3) / 4;
++            }
++        }
++        int rc = android_jni_fake_run(argv0, &install, win_w, win_h, is_headless);
++        android_app_close();
++        android_install_free(&install);
++        return rc;
++    }
+     char* jar = framework_jar(argv0, framework);
+     if (!jar || !snx_is_file(jar)) {
+         fprintf(stderr, "scarletnx-android: no framework jar at %s\n", jar ? jar : "(none)");
+@@ -309,24 +338,58 @@ static int run_apk(const char* argv0, const char* apk, const char* framework, ch
      fprintf(stderr, "scarletnx-android: the network is %s (the Network setting)\n", online ? "on" : "off");
      char* data_option = snx_format("-Dsnx.android.data=%s", install.data_dir);
      char* network_option = snx_format("-Dsnx.android.network=%d", online ? 1 : 0);
@@ -2041,7 +2837,7 @@ index 3157278..a953d6a 100644
  #ifdef _WIN32
      HANDLE thread = CreateThread(NULL, 16u << 20, run_thread, &run, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
      if (thread) {
-@@ -345,6 +381,8 @@ static int run_apk(const char* argv0, const char* apk, const char* framework, ch
+@@ -345,6 +408,8 @@ static int run_apk(const char* argv0, const char* apk, const char* framework, ch
      free(fonts_option);
      free(data_option);
      free(network_option);
@@ -2050,12 +2846,23 @@ index 3157278..a953d6a 100644
      free(jar);
      android_app_close();
      android_install_free(&install);
+@@ -505,6 +570,10 @@ int snx_android_main(int argc, char** argv) {
+             bridge_set_keep_ir(value);
+             continue;
+         }
++        if (!strcmp(argv[i], "--no-jvm")) {
++            options[option_count++] = (char*)"-Dsnx.android.no_jvm=true";
++            continue;
++        }
+         if (!strcmp(argv[i], "--jit-verbose")) {
+             bridge_set_verbose(true);
+             continue;
 diff --git a/src/android/runtime/mediacodec_jni.c b/src/android/runtime/mediacodec_jni.c
 new file mode 100644
-index 0000000..a0dc7bb
+index 0000000..42a2ce8
 --- /dev/null
 +++ b/src/android/runtime/mediacodec_jni.c
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,431 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +/* FFmpeg-backed video decoder for android.media.MediaCodec (H.264 / VP8 / VP9 -> YUV420P). */
 +#include "android/runtime/mediacodec_jni.h"
@@ -2082,6 +2889,9 @@ index 0000000..a0dc7bb
 +    bool reached_eof;
 +    int pkts_in;
 +    int frames_out;
++    uint8_t* plane_buf[4][3];
++    size_t plane_cap[4][3];
++    int next_slot;
 +} McDecoder;
 +
 +static void clear_out_queue(McDecoder* d) {
@@ -2153,6 +2963,8 @@ index 0000000..a0dc7bb
 +    if (d->sws) sws_freeContext(d->sws);
 +    if (d->pkt) av_packet_free(&d->pkt);
 +    if (d->ctx) avcodec_free_context(&d->ctx);
++    for (int s = 0; s < 4; ++s)
++        for (int p = 0; p < 3; ++p) free(d->plane_buf[s][p]);
 +    free(d);
 +}
 +
@@ -2299,6 +3111,178 @@ index 0000000..a0dc7bb
 +    return 1;
 +}
 +
++void* android_mc_create(const char* mime) {
++    if (!mime) return NULL;
++    enum AVCodecID id = AV_CODEC_ID_NONE;
++    if (!strcmp(mime, "video/avc")) id = AV_CODEC_ID_H264;
++    else if (!strcmp(mime, "video/x-vnd.on2.vp8")) id = AV_CODEC_ID_VP8;
++    else if (!strcmp(mime, "video/x-vnd.on2.vp9")) id = AV_CODEC_ID_VP9;
++    if (id == AV_CODEC_ID_NONE) return NULL;
++    const AVCodec* codec = avcodec_find_decoder(id);
++    if (!codec) return NULL;
++    McDecoder* d = calloc(1, sizeof *d);
++    if (!d) return NULL;
++    d->ctx = avcodec_alloc_context3(codec);
++    d->pkt = av_packet_alloc();
++    if (!d->ctx || !d->pkt) goto fail;
++    d->ctx->thread_count = 4;
++    if (avcodec_open2(d->ctx, codec, NULL) < 0) goto fail;
++    fprintf(stderr, "snx-media(jni_fake): created FFmpeg decoder for %s\n", mime);
++    return d;
++fail:
++    if (d->pkt) av_packet_free(&d->pkt);
++    if (d->ctx) avcodec_free_context(&d->ctx);
++    free(d);
++    return NULL;
++}
++
++int32_t android_mc_configure(void* decoder, int32_t width, int32_t height) {
++    (void)decoder;
++    fprintf(stderr, "snx-media(jni_fake): configure(%dx%d)\n", (int)width, (int)height);
++    return 0;
++}
++
++int32_t android_mc_queue_input(void* decoder, const uint8_t* data, size_t len, int64_t pts_us, int32_t flags) {
++    McDecoder* d = (McDecoder*)decoder;
++    if (!d || !d->ctx) return -1;
++    drain_frames(d);
++    if ((flags & 4) && len == 0) {
++        if (!d->sent_eos) {
++            d->sent_eos = true;
++            avcodec_send_packet(d->ctx, NULL);
++            fprintf(stderr, "snx-media(jni_fake): EOS sent (pkts_in=%d, queued_out=%d)\n", d->pkts_in, d->out_count);
++        }
++        drain_frames(d);
++        return 0;
++    }
++    if (!data && len > 0) return -1;
++    av_packet_unref(d->pkt);
++    if (av_new_packet(d->pkt, (int)len) < 0) return -1;
++    if (len > 0) memcpy(d->pkt->data, data, len);
++    d->pkt->pts = pts_us;
++    d->pkt->dts = pts_us;
++    int r = avcodec_send_packet(d->ctx, d->pkt);
++    if (r == AVERROR(EAGAIN)) {
++        drain_frames(d);
++        r = avcodec_send_packet(d->ctx, d->pkt);
++    }
++    av_packet_unref(d->pkt);
++    if (r == 0) {
++        d->pkts_in++;
++        if (d->pkts_in == 1) {
++            fprintf(stderr, "snx-media(jni_fake): first pkt accepted (size=%zu, pts=%lld, flags=%d)\n",
++                    len, (long long)pts_us, (int)flags);
++        }
++        drain_frames(d);
++        if (flags & 4) {
++            d->sent_eos = true;
++            avcodec_send_packet(d->ctx, NULL);
++            drain_frames(d);
++        }
++        return (d->out_count >= MC_OUT_CAP - 4) ? 1 : 0;
++    }
++    return -1;
++}
++
++int32_t android_mc_dequeue_output(void* decoder, uint8_t** out_planes, int32_t* out_strides, int32_t* out_sizes,
++                                  int32_t* out_width, int32_t* out_height, int64_t* out_pts_us) {
++    McDecoder* d = (McDecoder*)decoder;
++    if (!d || !d->ctx) return -1;
++    drain_frames(d);
++    if (d->out_count == 0) {
++        if (d->reached_eof) {
++            fprintf(stderr, "snx-media(jni_fake): returning EOS (frames_out=%d)\n", d->frames_out);
++            for (int i = 0; i < 3; ++i) {
++                if (out_planes) out_planes[i] = NULL;
++                if (out_strides) out_strides[i] = 0;
++                if (out_sizes) out_sizes[i] = 0;
++            }
++            if (out_pts_us) *out_pts_us = 0;
++            return 0;
++        }
++        return -1;
++    }
++    AVFrame* f = d->out_q[d->out_head];
++    d->out_q[d->out_head] = NULL;
++    d->out_head = (d->out_head + 1) % MC_OUT_CAP;
++    d->out_count--;
++
++    int w = f->width;
++    int h = f->height;
++    int cw = w / 2;
++    int ch = h / 2;
++    int64_t pts = f->pts != AV_NOPTS_VALUE ? f->pts : f->best_effort_timestamp;
++    if (pts == AV_NOPTS_VALUE) pts = 0;
++
++    int slot = d->next_slot;
++    d->next_slot = (d->next_slot + 1) & 3;
++    size_t req[3] = {(size_t)w * (size_t)h, (size_t)cw * (size_t)ch, (size_t)cw * (size_t)ch};
++    for (int p = 0; p < 3; ++p) {
++        if (d->plane_cap[slot][p] < req[p]) {
++            uint8_t* nb = realloc(d->plane_buf[slot][p], req[p] ? req[p] : 1);
++            if (!nb) {
++                av_frame_free(&f);
++                return -1;
++            }
++            d->plane_buf[slot][p] = nb;
++            d->plane_cap[slot][p] = req[p];
++        }
++    }
++    if (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P) {
++        copy_plane(d->plane_buf[slot][0], w, f->data[0], f->linesize[0], w, h);
++        copy_plane(d->plane_buf[slot][1], cw, f->data[1], f->linesize[1], cw, ch);
++        copy_plane(d->plane_buf[slot][2], cw, f->data[2], f->linesize[2], cw, ch);
++    } else {
++        if (!d->sws || d->sws_w != w || d->sws_h != h || d->sws_fmt != f->format) {
++            if (d->sws) sws_freeContext(d->sws);
++            d->sws = sws_getContext(w, h, (enum AVPixelFormat)f->format, w, h, AV_PIX_FMT_YUV420P,
++                                    SWS_BILINEAR, NULL, NULL, NULL);
++            d->sws_w = w;
++            d->sws_h = h;
++            d->sws_fmt = f->format;
++        }
++        if (d->sws) {
++            uint8_t* dst_planes[4] = {d->plane_buf[slot][0], d->plane_buf[slot][1], d->plane_buf[slot][2], NULL};
++            int dst_lines[4] = {w, cw, cw, 0};
++            sws_scale(d->sws, (const uint8_t* const*)f->data, f->linesize, 0, h, dst_planes, dst_lines);
++        }
++    }
++    if (out_planes) {
++        out_planes[0] = d->plane_buf[slot][0];
++        out_planes[1] = d->plane_buf[slot][1];
++        out_planes[2] = d->plane_buf[slot][2];
++    }
++    if (out_strides) {
++        out_strides[0] = w;
++        out_strides[1] = cw;
++        out_strides[2] = cw;
++    }
++    if (out_sizes) {
++        out_sizes[0] = (int32_t)req[0];
++        out_sizes[1] = (int32_t)req[1];
++        out_sizes[2] = (int32_t)req[2];
++    }
++    if (out_width) *out_width = w;
++    if (out_height) *out_height = h;
++    if (out_pts_us) *out_pts_us = pts;
++    d->frames_out++;
++    if (d->frames_out == 1) {
++        fprintf(stderr, "snx-media(jni_fake): first frame decoded (%dx%d fmt=%d pts=%lld)\n",
++                w, h, f->format, (long long)pts);
++    }
++    av_frame_free(&f);
++    return slot;
++}
++
++void android_mc_release_frame(void* decoder, int32_t frame_index) {
++    (void)decoder;
++    (void)frame_index;
++}
++
++void android_mc_destroy(void* decoder) {
++    mc_destroy(NULL, NULL, (jlong)(uintptr_t)decoder);
++}
++
 +bool android_mediacodec_register(JNIEnv* env) {
 +    static const JNINativeMethod methods[] = {
 +        {(char*)"nativeCreate", (char*)"(Ljava/lang/String;)J", (void*)mc_create},
@@ -2312,17 +3296,27 @@ index 0000000..a0dc7bb
 +}
 diff --git a/src/android/runtime/mediacodec_jni.h b/src/android/runtime/mediacodec_jni.h
 new file mode 100644
-index 0000000..70bdbea
+index 0000000..eda39ce
 --- /dev/null
 +++ b/src/android/runtime/mediacodec_jni.h
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,18 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#ifndef SNX_ANDROID_RUNTIME_MEDIACODEC_JNI_H
 +#define SNX_ANDROID_RUNTIME_MEDIACODEC_JNI_H
 +#include <jni.h>
 +#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
 +
 +bool android_mediacodec_register(JNIEnv* env);
++/* Direct C FFmpeg callbacks for JVM-free jni_fake MediaCodec */
++void* android_mc_create(const char* mime);
++int32_t android_mc_configure(void* decoder, int32_t width, int32_t height);
++int32_t android_mc_queue_input(void* decoder, const uint8_t* data, size_t len, int64_t pts_us, int32_t flags);
++int32_t android_mc_dequeue_output(void* decoder, uint8_t** out_planes, int32_t* out_strides, int32_t* out_sizes,
++                                  int32_t* out_width, int32_t* out_height, int64_t* out_pts_us);
++void android_mc_release_frame(void* decoder, int32_t frame_index);
++void android_mc_destroy(void* decoder);
 +#endif
 diff --git a/src/common/cpu/recompiler/library.c b/src/common/cpu/recompiler/library.c
 index d5f4580..664c0fc 100644
