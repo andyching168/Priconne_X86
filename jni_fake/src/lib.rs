@@ -1,5 +1,20 @@
 //! `jni_fake` — JVM-free Rust JNI runtime and Android compatibility shim.
 
+/// Diagnostics printed only when `SNX_JNI_FAKE_DEBUG=1` (method misses, IAB/WebView traces).
+pub fn debug_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("SNX_JNI_FAKE_DEBUG").map(|v| v == "1").unwrap_or(false))
+}
+
+#[macro_export]
+macro_rules! jf_debug {
+    ($($arg:tt)*) => {
+        if $crate::debug_enabled() {
+            eprintln!($($arg)*);
+        }
+    };
+}
+
 pub mod android;
 pub mod media;
 pub mod object;

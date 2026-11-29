@@ -676,7 +676,7 @@ pub fn render_frame(rt: &JniRuntime) -> bool {
     if let Some(q) = MAIN_THREAD_MESSAGES.get() {
         let items: Vec<_> = q.lock().map(|mut g| g.drain(..).collect()).unwrap_or_default();
         for (go, m, msg) in items {
-            eprintln!("[jni_fake/unity] UnitySendMessage({go}, {m}, {msg})");
+            jf_debug!("[jni_fake/unity] UnitySendMessage({go}, {m}, {msg})");
             send_message(rt, &go, &m, &msg);
         }
     }

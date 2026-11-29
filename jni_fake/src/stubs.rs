@@ -524,7 +524,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 |rt, _, args| {
                     let use_send_message = args.get(1).map(|a| a.as_bool()).unwrap_or(false);
                     let cb = args.get(2).map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
-                    eprintln!("[jni_fake/IAB] init(useSendMessage={use_send_message}, cb=0x{cb:x})");
+                    jf_debug!("[jni_fake/IAB] init(useSendMessage={use_send_message}, cb=0x{cb:x})");
                     if use_send_message {
                         crate::unity::post_main_thread_send_message(
                             "IABManager",
@@ -547,7 +547,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 "(Ljp/co/cygames/iabplugin/PurchaseCallback;)V",
                 |rt, _, args| {
                     let cb = args.first().map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
-                    eprintln!("[jni_fake/IAB] queryPurchases(cb=0x{cb:x})");
+                    jf_debug!("[jni_fake/IAB] queryPurchases(cb=0x{cb:x})");
                     if cb != NULL_HANDLE {
                         let empty = rt.new_string("[]");
                         crate::unity::post_main_thread_proxy_cb(rt, cb, "onSuccess", vec![empty]);
@@ -560,7 +560,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 "([Ljava/lang/String;Ljp/co/cygames/iabplugin/QueryInventoryCallback;)V",
                 |rt, _, args| {
                     let cb = args.get(1).map(|a| a.as_handle()).unwrap_or(NULL_HANDLE);
-                    eprintln!("[jni_fake/IAB] queryInventory(cb=0x{cb:x})");
+                    jf_debug!("[jni_fake/IAB] queryInventory(cb=0x{cb:x})");
                     if cb != NULL_HANDLE {
                         let empty = rt.new_string("[]");
                         crate::unity::post_main_thread_proxy_cb(rt, cb, "onSuccess", vec![empty]);

@@ -182,7 +182,7 @@ fn rh_get_constructor_id(rt: &JniRuntime, _this: JHandle, args: &[JniArg]) -> Jn
         if let Some(m) = reg.find_method_fuzzy(&class_name, "<init>", &sig_hint, false) {
             (m.class_name.clone(), m.sig.clone())
         } else {
-            eprintln!("[jni_fake/RH] MISS: {class_name}.<init>{sig_hint}");
+            jf_debug!("[jni_fake/RH] MISS: {class_name}.<init>{sig_hint}");
             let norm_sig = if sig_hint.is_empty() {
                 "()V".to_string()
             } else if sig_hint.ends_with(')') {
@@ -227,7 +227,7 @@ fn rh_get_method_id(rt: &JniRuntime, _this: JHandle, args: &[JniArg]) -> JniResu
                 m.is_static,
             )
         } else {
-            eprintln!("[jni_fake/RH] MISS: {class_name}.{method_name}{sig_hint} (static={is_static})");
+            jf_debug!("[jni_fake/RH] MISS: {class_name}.{method_name}{sig_hint} (static={is_static})");
             let norm_sig = if sig_hint.is_empty() {
                 "()V".to_string()
             } else {

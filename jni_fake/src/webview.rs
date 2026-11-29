@@ -425,7 +425,7 @@ fn wv_load_url(rt: &JniRuntime, this: JHandle, args: &[JniArg]) -> JniResult<Jni
         .and_then(|a| rt.get_string(a.as_handle()))
         .unwrap_or_else(|| "about:blank".to_string());
     with_or_init_instance::<WebViewState, _>(rt, this, |st| {
-        eprintln!("[jni_fake/wv] LoadURL({}) headers={:?}", url, st.headers);
+        jf_debug!("[jni_fake/wv] LoadURL({}) headers={:?}", url, st.headers);
         let cmd = format_cmd_load_url(st.vid, &url, &st.headers);
         st.send_json_line(&cmd);
     });
