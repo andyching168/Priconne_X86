@@ -915,6 +915,10 @@ pub fn register_classes(reg: &mut ClassRegistry) {
     // 31. java/lang/System
     reg.register(
         ClassBuilder::new("java/lang/System")
+            .static_method("identityHashCode", "(Ljava/lang/Object;)I", |_, _, args| {
+                let h = args.first().map(|a| a.as_handle()).unwrap_or(0);
+                Ok(JniRet::Int(h as i32))
+            })
             .static_method("currentTimeMillis", "()J", |_, _, _| {
                 let ms = SystemTime::now()
                     .duration_since(UNIX_EPOCH)

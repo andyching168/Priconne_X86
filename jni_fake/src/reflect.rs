@@ -164,6 +164,7 @@ fn rh_get_constructor_id(rt: &JniRuntime, _this: JHandle, args: &[JniArg]) -> Jn
         if let Some(m) = reg.find_method_fuzzy(&class_name, "<init>", &sig_hint, false) {
             (m.class_name.clone(), m.sig.clone())
         } else {
+            eprintln!("[jni_fake/RH] MISS: {class_name}.<init>{sig_hint}");
             let norm_sig = if sig_hint.is_empty() {
                 "()V".to_string()
             } else if sig_hint.ends_with(')') {
@@ -196,7 +197,7 @@ fn rh_get_method_id(rt: &JniRuntime, _this: JHandle, args: &[JniArg]) -> JniResu
         None => return Ok(JniRet::Object(NULL_HANDLE)),
     };
     let method_name = rt.get_string(name_handle).unwrap_or_default();
-    let sig_hint = rt.get_string(sig_handle).unwrap_or_default();
+    let sig_hint = rt.get_string(sig_handle).unwrap_or_default().replace('.', "/");
 
     let (resolved_class, resolved_name, resolved_sig, resolved_static) = {
         let reg = rt.registry.read().unwrap();
@@ -208,6 +209,7 @@ fn rh_get_method_id(rt: &JniRuntime, _this: JHandle, args: &[JniArg]) -> JniResu
                 m.is_static,
             )
         } else {
+            eprintln!("[jni_fake/RH] MISS: {class_name}.{method_name}{sig_hint} (static={is_static})");
             let norm_sig = if sig_hint.is_empty() {
                 "()V".to_string()
             } else {

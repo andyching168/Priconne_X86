@@ -574,6 +574,12 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                     .unwrap_or_default();
                 Ok(JniRet::Object(rt.new_string(p)))
             })
+            .method("getCanonicalPath", "()Ljava/lang/String;", |rt, this, _| {
+                let p = rt
+                    .with_instance::<FileState, _>(this, |s| s.path.clone())
+                    .unwrap_or_default();
+                Ok(JniRet::Object(rt.new_string(p)))
+            })
             .method("getParent", "()Ljava/lang/String;", |rt, this, _| {
                 let parent = rt
                     .with_instance::<FileState, _>(this, |s| {

@@ -34,7 +34,7 @@ fn ret_empty_string(rt: &JniRuntime, _this: JHandle, _args: &[JniArg]) -> JniRes
 // ---------------------------------------------------------------------------
 
 fn sd_external_dir(rt: &JniRuntime, _this: JHandle, _args: &[JniArg]) -> JniResult<JniRet> {
-    let dir = rt.config().external_files_dir;
+    let dir = rt.config().data_dir;
     Ok(JniRet::Object(rt.new_string(dir)))
 }
 
@@ -186,6 +186,16 @@ pub fn register_classes(reg: &mut ClassRegistry) {
         ClassBuilder::new("jp/co/cygames/sdpathgetter/SDPathGetter")
             .method("<init>", "()V", noop_void)
             .static_method("getSDPath", "()Ljava/lang/String;", sd_external_dir)
+            .static_method(
+                "getSDPath",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                sd_external_dir,
+            )
+            .static_method(
+                "getSDPath",
+                "(Ljp/co/cygames/activity/OverrideUnityActivity;)Ljava/lang/String;",
+                sd_external_dir,
+            )
             .static_method("GetSDPath", "()Ljava/lang/String;", sd_external_dir)
             .method("getSDPath", "()Ljava/lang/String;", sd_external_dir)
             .static_method(
@@ -556,7 +566,7 @@ mod tests {
 
         let ext_h = sd_external_dir(&rt, NULL_HANDLE, &[]).unwrap().into_handle();
         if ext_h != NULL_HANDLE {
-            assert_eq!(rt.get_string(ext_h).as_deref(), Some("/custom/ext"));
+            assert_eq!(rt.get_string(ext_h).as_deref(), Some("/custom/data"));
         }
         let data_h = sd_data_dir(&rt, NULL_HANDLE, &[]).unwrap().into_handle();
         if data_h != NULL_HANDLE {
