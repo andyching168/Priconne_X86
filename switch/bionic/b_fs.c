@@ -51,7 +51,62 @@ static bool guest_abs(const char* in, char* out, size_t size) {
     return true;
 }
 
-bool bionic_host_path(const char* guest, char* out, size_t size) {
+// ---- sharded asset-bundle folder ----
+// The game keeps every downloaded asset bundle in one folder, files/a/ (71k files once fully downloaded). FAT32 allows
+// 65536 directory entries per folder and a long name takes several, so only ~16k of those names fit. Each file
+// files/a/<name> really lives at files/a/<xx>/<name>, xx = a hash of the name; the guest still sees one flat folder.
+// switch/tools/shard_assets.py moves files into the same layout on a PC.
+enum { SHARD_COUNT = 256 };
+#define SHARD_DIR "/files/a"
+
+static unsigned shard_of(const char* name) {
+    uint32_t h = 2166136261u; // FNV-1a 32
+    for (const unsigned char* p = (const unsigned char*)name; *p; p++) {
+        h ^= *p;
+        h *= 16777619u;
+    }
+    return h % SHARD_COUNT;
+}
+
+static bool is_shard_name(const char* s) {
+    return strlen(s) == 2 && strspn(s, "0123456789abcdef") == 2;
+}
+
+// a host path that is the sharded folder itself ("sdmc:/.../files/a")
+static bool is_shard_root(const char* host) {
+    size_t l = strlen(host), sl = sizeof SHARD_DIR - 1;
+    return l >= sl && !strcmp(host + l - sl, SHARD_DIR);
+}
+
+static void shard_mkdirs(const char* root_dir) {
+    static bool done;
+    if (__atomic_load_n(&done, __ATOMIC_ACQUIRE)) return;
+    char p[512];
+    mkdir(root_dir, 0777);
+    for (unsigned i = 0; i < SHARD_COUNT; i++) {
+        snprintf(p, sizeof p, "%s/%02x", root_dir, i);
+        mkdir(p, 0777);
+    }
+    __atomic_store_n(&done, true, __ATOMIC_RELEASE);
+}
+
+// rewrite ".../files/a/<name>" to ".../files/a/<xx>/<name>"
+static bool shard_rewrite(char* out, size_t size) {
+    char* p = strstr(out, SHARD_DIR "/");
+    if (!p) return true;
+    char* name = p + sizeof SHARD_DIR;
+    // only asset files (every one has an extension): the folder's own subfolders, like the game's download temp
+    // folder a/t, stay where they are
+    if (!*name || strchr(name, '/') || is_shard_name(name) || !strchr(name, '.')) return true;
+    char root_dir[512], tail[256];
+    snprintf(root_dir, sizeof root_dir, "%.*s", (int)(name - 1 - out), out);
+    if (snprintf(tail, sizeof tail, "%s", name) >= (int)sizeof tail) return false;
+    shard_mkdirs(root_dir);
+    int n = snprintf(out, size, "%s/%02x/%s", root_dir, shard_of(tail), tail);
+    return n > 0 && (size_t)n < size;
+}
+
+static bool host_path_flat(const char* guest, char* out, size_t size) {
     if (!strncmp(guest, "sdmc:", 5)) { // a host path the layer handed out itself
         snprintf(out, size, "%s", guest);
         return true;
@@ -64,6 +119,10 @@ bool bionic_host_path(const char* guest, char* out, size_t size) {
     if (!guest_abs(guest, abs, sizeof abs)) return false;
     int n = snprintf(out, size, "%s%s", g_bionic.root, abs[1] ? abs : "");
     return n > 0 && (size_t)n < size;
+}
+
+bool bionic_host_path(const char* guest, char* out, size_t size) {
+    return host_path_flat(guest, out, size) && shard_rewrite(out, size);
 }
 
 static void mkdirs(const char* host_dir) {
@@ -1037,7 +1096,9 @@ typedef struct {
     DIR* d;
     BDirent ent;
     char host[512];
+    char cur[520]; // the folder d reads: host, or one of its shards
     long pos;
+    int shard;     // the sharded folder: -1 while reading host itself, then 0..SHARD_COUNT-1; -2 for any other folder
 } BDir;
 
 enum { DT_DIR_ = 4, DT_REG_ = 8 };
@@ -1055,21 +1116,43 @@ static BDir* b_opendir(const char* path) {
         free(bd);
         return NULL;
     }
+    snprintf(bd->cur, sizeof bd->cur, "%s", bd->host);
+    bd->shard = is_shard_root(bd->host) ? -1 : -2;
     return bd;
 }
 static BDir* b_fdopendir(int fd) { (void)fd; berr(L_ENOSYS); return NULL; }
+// the next host entry; for the sharded folder, its own files and then every shard's, never the shard folders
+static struct dirent* dir_next(BDir* bd) {
+    for (;;) {
+        struct dirent* e = bd->d ? readdir(bd->d) : NULL;
+        if (e) {
+            if (bd->shard == -1 && is_shard_name(e->d_name)) continue;
+            if (bd->shard >= 0 && (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))) continue;
+            return e;
+        }
+        if (bd->shard < -1 || bd->shard >= SHARD_COUNT - 1) return NULL;
+        if (bd->d) closedir(bd->d);
+        bd->shard++;
+        snprintf(bd->cur, sizeof bd->cur, "%s/%02x", bd->host, bd->shard);
+        bd->d = opendir(bd->cur); // a missing shard reads as empty
+    }
+}
 static BDirent* b_readdir(BDir* bd) {
-    struct dirent* e = readdir(bd->d);
+    struct dirent* e = dir_next(bd);
     if (!e) return NULL;
     memset(&bd->ent, 0, sizeof bd->ent);
     snprintf(bd->ent.d_name, sizeof bd->ent.d_name, "%s", e->d_name);
     bd->ent.d_ino = (uint64_t)++bd->pos;
     bd->ent.d_off = bd->pos;
     bd->ent.d_reclen = sizeof bd->ent;
-    char full[1024];
-    struct stat st;
-    snprintf(full, sizeof full, "%s/%s", bd->host, e->d_name);
-    bd->ent.d_type = stat(full, &st) == 0 && S_ISDIR(st.st_mode) ? DT_DIR_ : DT_REG_;
+    if (e->d_type == DT_DIR || e->d_type == DT_REG) { // the FS layer knows the type: skip a stat per entry
+        bd->ent.d_type = e->d_type == DT_DIR ? DT_DIR_ : DT_REG_;
+    } else {
+        char full[1024];
+        struct stat st;
+        snprintf(full, sizeof full, "%s/%s", bd->cur, e->d_name);
+        bd->ent.d_type = stat(full, &st) == 0 && S_ISDIR(st.st_mode) ? DT_DIR_ : DT_REG_;
+    }
     return &bd->ent;
 }
 static int b_readdir_r(BDir* bd, BDirent* out, BDirent** result) {
@@ -1080,12 +1163,19 @@ static int b_readdir_r(BDir* bd, BDirent* out, BDirent** result) {
 }
 static int b_closedir(BDir* bd) {
     if (!bd) return berr(L_EBADF);
-    closedir(bd->d);
+    if (bd->d) closedir(bd->d);
     free(bd);
     return 0;
 }
 static void b_rewinddir(BDir* bd) {
-    rewinddir(bd->d);
+    if (bd->shard >= 0) {
+        if (bd->d) closedir(bd->d);
+        bd->d = opendir(bd->host);
+        bd->shard = -1;
+        snprintf(bd->cur, sizeof bd->cur, "%s", bd->host);
+    } else if (bd->d) {
+        rewinddir(bd->d);
+    }
     bd->pos = 0;
 }
 static int b_dirfd(BDir* bd) { (void)bd; return berr(L_ENOTSUP); }
