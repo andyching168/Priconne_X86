@@ -132,24 +132,10 @@ pub fn post_handler_message(rt: &JniRuntime, callback: JHandle, msg: JHandle) {
     }
 }
 
+// Choreographer's frameTimeNanos: System.nanoTime's clock (the PAL's, which matches the host's native CLOCK_MONOTONIC;
+// a clock_gettime(1) here would be another clock under newlib on the Switch)
 fn monotonic_nanos() -> i64 {
-    #[repr(C)]
-    struct Timespec {
-        tv_sec: i64,
-        tv_nsec: i64,
-    }
-    extern "C" {
-        fn clock_gettime(clk_id: i32, tp: *mut Timespec) -> i32;
-    }
-    let mut ts = Timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    const CLOCK_MONOTONIC: i32 = 1;
-    unsafe {
-        clock_gettime(CLOCK_MONOTONIC, &mut ts);
-    }
-    ts.tv_sec.saturating_mul(1_000_000_000).saturating_add(ts.tv_nsec)
+    crate::pal::monotonic_nanos() as i64
 }
 
 /// Pump queued Runnables, Handler messages, and Choreographer frame callbacks.

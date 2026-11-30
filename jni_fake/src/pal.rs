@@ -80,8 +80,7 @@ pub fn path_file_name(path: &str) -> Option<&str> {
 mod imp {
     use super::*;
     use std::path::Path;
-    use std::sync::OnceLock;
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     pub fn log_stderr(s: &str) {
         eprint!("{s}");
@@ -91,9 +90,27 @@ mod imp {
         std::env::var(name).ok()
     }
 
+    /// The host's CLOCK_MONOTONIC, the clock Android's System.nanoTime() and Choreographer frame times use: the
+    /// guest's native code reads the same clock with clock_gettime and mixes the two (Unity's Time does).
+    #[cfg(target_os = "linux")]
     pub fn monotonic_nanos() -> u64 {
-        static EPOCH: OnceLock<Instant> = OnceLock::new();
-        let epoch = *EPOCH.get_or_init(Instant::now);
+        #[repr(C)]
+        struct Timespec {
+            tv_sec: i64,
+            tv_nsec: i64,
+        }
+        extern "C" {
+            fn clock_gettime(clk_id: i32, tp: *mut Timespec) -> i32;
+        }
+        let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
+        unsafe { clock_gettime(1 /* CLOCK_MONOTONIC */, &mut ts) };
+        (ts.tv_sec as u64).saturating_mul(1_000_000_000).saturating_add(ts.tv_nsec as u64)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn monotonic_nanos() -> u64 {
+        static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let epoch = *EPOCH.get_or_init(std::time::Instant::now);
         epoch.elapsed().as_nanos() as u64
     }
 

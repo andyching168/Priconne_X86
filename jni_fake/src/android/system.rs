@@ -935,8 +935,9 @@ pub fn register_classes(reg: &mut ClassRegistry) {
             .static_method("currentTimeMillis", "()J", |_, _, _| {
                 Ok(JniRet::Long(pal::unix_time_millis()))
             })
+            // Android's nanoTime is CLOCK_MONOTONIC, not wall time: Unity subtracts native monotonic readings from it
             .static_method("nanoTime", "()J", |_, _, _| {
-                Ok(JniRet::Long(pal::unix_time_nanos() as i64))
+                Ok(JniRet::Long(pal::monotonic_nanos() as i64))
             })
             .static_method("loadLibrary", "(Ljava/lang/String;)V", |_, _, _| Ok(JniRet::Void))
             .build(),
