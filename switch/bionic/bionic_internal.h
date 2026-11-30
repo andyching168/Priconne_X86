@@ -78,6 +78,7 @@ extern const SoSymbol b_time_symbols[];
 extern const SoSymbol b_mem_symbols[];
 extern const SoSymbol b_dl_symbols[];
 extern const SoSymbol b_misc_symbols[];
+extern const SoSymbol b_net_symbols[];
 extern const SoSymbol b_pass_symbols[];
 extern const SoSymbol b_stub_symbols[];
 

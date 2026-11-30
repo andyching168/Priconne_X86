@@ -317,6 +317,8 @@ static int b_dup(int fd) {
     return r >= 0 ? r : berr_host(errno);
 }
 static int b_dup2(int fd, int to) {
+    // Keep nxlink stdout/stderr intact so guest logcat redirectors (e.g. libunienc_c) don't swallow host logs
+    if (to == 1 || to == 2) return to;
     int r = dup2(fd, to);
     return r >= 0 ? r : berr_host(errno);
 }
@@ -324,7 +326,15 @@ static int b_isatty(int fd) { (void)fd; return 0; }
 static int b_flock(int fd, int op) { (void)fd; (void)op; return 0; }
 static int b_umask(int m) { (void)m; return 022; }
 static int b_ioctl(int fd, unsigned long req, void* arg) {
-    (void)fd; (void)req; (void)arg;
+    // Linux FIONBIO (0x5421): toggle O_NONBLOCK on socket/fd
+    if (req == 0x5421ul && arg) {
+        int nb = *(int*)arg;
+        int fl = fcntl(fd, F_GETFL, 0);
+        if (fl < 0) return berr_host(errno);
+        if (nb) fl |= O_NONBLOCK;
+        else    fl &= ~O_NONBLOCK;
+        return fcntl(fd, F_SETFL, fl) == 0 ? 0 : berr_host(errno);
+    }
     return berr(L_ENOTTY);
 }
 

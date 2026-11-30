@@ -328,6 +328,22 @@ ScarletNX 的 EGL 和 GLES 2/3 over Vulkan 整包重用，原始碼一行都沒�
 - 畫面實機截圖確認：繁體中文「通知設定」對話框完整繪製無破圖；Switch 觸控輸入（`hidGetTouchScreenStates` → `MotionEvent` → `UnityPlayer.nativeInjectEvent`）實測有回應（`handled=1`），點擊後正確繪製公主連結點擊光環特效。
 - 後續畫面停在片頭影片（`view_splash_h264.usm`）與網路連線前，正好銜接 **M5（音訊、影片、網路、登入）**。
 
+### M5 實測結果：音訊、H.264 影片、網路與伺服器登入
+
+在 M4 的基礎上補齊三大子系統，實機完整進入遊戲標題畫面、播放片頭動畫與 BGM/語音，並成功連線 So-net 正式伺服器取得玩家 ID：
+
+- **M5a 網路與 TLS（`switch/bionic/b_net.c`、`b_fs.c`、`jni_fake/src/android/system.rs`、`switch/jni_fake_nx/pal_nx.c`）**：
+  - 實作完整 BSD socket / DNS / `poll` / `select` / `inet_*` 轉譯層（轉換 Linux AArch64 `sockaddr`、`AF_INET6`、`SOL_SOCKET`/`SO_*`、`MSG_*`、Android bionic BSD 順序 `struct addrinfo`，並以 `poll()` 實作 1024-bit `b_select()` 突破 newlib `FD_SETSIZE=64` 限制）；同時以本機 loopback TCP 實作 `pipe()`/`pipe2()`/`socketpair()`、於 `b_ioctl` 補上 `FIONBIO`、於 `b_dup2` 保護 fd 1/2 不被 guest logcat 重導向。
+  - `libcri_ware_unity.so`（171/171）與 `libnative.so`（182/182）所有網路符號 **0 unresolved**。
+  - 推送 CA 憑證至 `sdmc:/switch/priconne/ca-bundle.crt`（182 KiB），並在 `pal_nx.c` 支援 `/switch/` → `sdmc:/switch/` 映射，讓 `jni_fake` 正常載入系統 CA 憑證與持久化 `SharedPreferences`。
+  - 實機驗證：`Touch To Start` 成功解析並以 HTTPS 連線 `api5-pc.so-net.tw:443`（`193.123.161.130:443`），完成 TLS 憑證驗證、取得伺服器配發玩家 ID，並進入帳號引繼／綁定流程。
+- **M5b 音訊（`switch/m4_unity/source/sles_stub.c`）**：
+  - 將 OpenSL ES stub 升級為真實 libnx `audout` 後端（`SLAndroidSimpleBufferQueueItf` + `SLPlayItf`，自動解析 `SLDataFormat_PCM`／`SLAndroidDataFormat_PCM_EX`）。
+  - CRIWARE 每次送出 1024 bytes（256 samples = 5.33 ms），直接送給 Horizon 5 ms（240 samples）硬體混音會造成跨 tick 拖慢與雜訊；改用 **32 KiB 環形緩衝區 + 固定 3840 bytes（960 samples = 精準 20.000 ms，剛好 4 個硬體 tick）× 4 槽預緩衝**後，實機喇叭 BGM 與語音 1.0x 原速、音質清晰無雜訊。
+- **M5c 視訊（`switch/m4_unity/source/mediacodec_nx.c`、`main.c`、`Makefile`）**：
+  - 連結 `switch-ffmpeg 7.1-5`（`-lavcodec -ldav1d -lswresample -lswscale -lavutil`），透過 `JniFakeCallbacks.mc_*` 實作 H.264/VP8/VP9 → YUV420P 軟體解碼（`thread_count = 2`）。
+  - 實機驗證：依序解碼並播放 Cygames 開場影片（`912x640`，45 幀含 EOS）與標題全螢幕片頭動畫（`1024x576`），於 Switch 上以 **60 FPS 穩定運行超過 4,800 幀，`total trap_hits=0`**。
+
 ### 開發迴圈（實際用起來的樣子）
 
 - **`switch/deploy.sh <target>`**：完全自動。

@@ -41,7 +41,7 @@ endif
 
 SRCS     := main.c host_shims.c
 # the native bionic layer and the loader, shared with the game's runner
-BIONIC   := so_loader.c bionic_tls.c b_errno.c b_thread.c b_stdio.c b_fs.c b_time.c b_mem.c b_dl.c b_misc.c b_table.c
+BIONIC   := so_loader.c bionic_tls.c b_errno.c b_thread.c b_stdio.c b_fs.c b_time.c b_mem.c b_dl.c b_misc.c b_net.c b_table.c
 OBJS     := $(SRCS:%.c=$(BUILD)/%.o) $(BIONIC:%.c=$(BUILD)/bionic_%.o) $(BUILD)/libgles_tri_so.o $(GLES_NX_OBJS)
 
 # the 35 EGL/GLES names the game's libraries import directly

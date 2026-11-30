@@ -20,7 +20,7 @@ CFLAGS  := -g -O2 -Wall -Wextra -Wno-unused-parameter -ffunction-sections -fdata
            -D__SWITCH__ -I$(DEVKITPRO)/libnx/include -I$(DEVKITPRO)/portlibs/switch/include \
            -Isource -I../bionic -I../gles_nx -I../jni_fake_nx -I../libandroid_nx -I$(BUILD)
 LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,--gc-sections -Wl,-Map,$(BUILD)/$(TARGET).map
-LIBS    := -L$(DEVKITPRO)/portlibs/switch/lib -lz -L$(DEVKITPRO)/libnx/lib -lnx -lm
+LIBS    := -L$(DEVKITPRO)/portlibs/switch/lib -lavcodec -ldav1d -lswresample -lswscale -lavutil -lz -L$(DEVKITPRO)/libnx/lib -lnx -lm
 
 include ../gles_nx/port/gles_nx.mk
 CFLAGS += $(GLES_NX_CFLAGS)
@@ -33,8 +33,8 @@ LIBS   := $(JNI_FAKE_NX_LIBS) $(LIBS)
 include ../libandroid_nx/libandroid_nx.mk
 CFLAGS += $(LIBANDROID_NX_CFLAGS)
 
-BIONIC := so_loader.c bionic_tls.c b_errno.c b_thread.c b_stdio.c b_fs.c b_time.c b_mem.c b_dl.c b_misc.c b_table.c
-OBJS   := $(BUILD)/main.o $(BUILD)/sles_stub.o $(BUILD)/jni_invoke_a64.o $(BUILD)/jni_invoke_a64_s.o \
+BIONIC := so_loader.c bionic_tls.c b_errno.c b_thread.c b_stdio.c b_fs.c b_time.c b_mem.c b_dl.c b_misc.c b_net.c b_table.c
+OBJS   := $(BUILD)/main.o $(BUILD)/sles_stub.o $(BUILD)/mediacodec_nx.o $(BUILD)/jni_invoke_a64.o $(BUILD)/jni_invoke_a64_s.o \
           $(BIONIC:%.c=$(BUILD)/bionic_%.o) \
           $(GLES_NX_OBJS) $(JNI_FAKE_NX_OBJS) $(LIBANDROID_NX_OBJS)
 
@@ -48,6 +48,9 @@ $(BUILD)/main.o: source/main.c ../jni_fake_nx/jni_abi.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/sles_stub.o: source/sles_stub.c | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/mediacodec_nx.o: source/mediacodec_nx.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/jni_invoke_a64.o: source/jni_invoke_a64.c | $(BUILD)

@@ -104,10 +104,21 @@ int32_t jf_pal_spawn_thread(
     return 0;
 }
 
+static const char* map_nx_path(const char* path, char* buf, size_t bufsz) {
+    if (!path) return NULL;
+    if (strncmp(path, "/switch/", 8) == 0) {
+        snprintf(buf, bufsz, "sdmc:%s", path);
+        return buf;
+    }
+    return path;
+}
+
 uint8_t* jf_pal_fs_read(const char* path, size_t* out_len) {
     if (out_len) *out_len = 0;
     if (!path) return NULL;
-    FILE* f = fopen(path, "rb");
+    char mapped[512];
+    const char* hp = map_nx_path(path, mapped, sizeof mapped);
+    FILE* f = fopen(hp, "rb");
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END) != 0) {
         fclose(f);
@@ -127,6 +138,10 @@ uint8_t* jf_pal_fs_read(const char* path, size_t* out_len) {
     }
     size_t got = (sz > 0) ? fread(buf, 1, (size_t)sz, f) : 0;
     fclose(f);
+    if (strstr(path, "ca-bundle")) {
+        printf("m5-net: loaded CA bundle %s (%zu bytes)\n", hp, got);
+        fflush(stdout);
+    }
     if (out_len) *out_len = got;
     return buf;
 }
@@ -137,7 +152,9 @@ void jf_pal_fs_free(uint8_t* ptr) {
 
 int32_t jf_pal_fs_write(const char* path, const uint8_t* data, size_t len) {
     if (!path) return -1;
-    FILE* f = fopen(path, "wb");
+    char mapped[512];
+    const char* hp = map_nx_path(path, mapped, sizeof mapped);
+    FILE* f = fopen(hp, "wb");
     if (!f) return -1;
     size_t written = (len > 0 && data) ? fwrite(data, 1, len, f) : 0;
     int close_rc = fclose(f);
@@ -147,10 +164,12 @@ int32_t jf_pal_fs_write(const char* path, const uint8_t* data, size_t len) {
 
 int32_t jf_pal_fs_mkdir_all(const char* path) {
     if (!path || !*path) return -1;
-    size_t len = strlen(path);
+    char mapped[512];
+    const char* hp = map_nx_path(path, mapped, sizeof mapped);
+    size_t len = strlen(hp);
     char* tmp = (char*)malloc(len + 1);
     if (!tmp) return -1;
-    memcpy(tmp, path, len + 1);
+    memcpy(tmp, hp, len + 1);
 
     // Trim trailing slashes (except root "/" or "sdmc:/")
     while (len > 1 && tmp[len - 1] == '/' && !(len >= 2 && tmp[len - 2] == ':')) {

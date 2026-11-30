@@ -113,6 +113,14 @@ static int64_t now_ms(void) {
 
 extern const SoSymbol* sles_stub_symbols(size_t* count);
 
+extern void*   nx_mc_create(const char* mime);
+extern int32_t nx_mc_configure(void* decoder, int32_t width, int32_t height);
+extern int32_t nx_mc_queue_input(void* decoder, const uint8_t* data, size_t len, int64_t pts_us, int32_t flags);
+extern int32_t nx_mc_dequeue_output(void* decoder, uint8_t** out_planes, int32_t* out_strides, int32_t* out_sizes,
+                                    int32_t* out_width, int32_t* out_height, int64_t* out_pts_us);
+extern void    nx_mc_release_frame(void* decoder, int32_t frame_index);
+extern void    nx_mc_destroy(void* decoder);
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -199,6 +207,12 @@ int main(int argc, char** argv) {
     jcbs.log_message = cb_log_message;
     jcbs.read_asset = libandroid_nx_read_asset;
     jcbs.free_asset = libandroid_nx_free_asset;
+    jcbs.mc_create = nx_mc_create;
+    jcbs.mc_configure = nx_mc_configure;
+    jcbs.mc_queue_input = nx_mc_queue_input;
+    jcbs.mc_dequeue_output = nx_mc_dequeue_output;
+    jcbs.mc_release_frame = nx_mc_release_frame;
+    jcbs.mc_destroy = nx_mc_destroy;
 
     if (jni_fake_init(&jcfg, &jcbs) != JNI_OK) {
         LOG("FATAL: jni_fake_init failed\n");

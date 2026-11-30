@@ -139,6 +139,7 @@ fn base64_decode(input: &str) -> Vec<u8> {
 /// Parse all PEM `CERTIFICATE` blocks from system CA bundle into DER byte vectors.
 fn load_system_ca_certs() -> Vec<Vec<u8>> {
     const CA_PATHS: &[&str] = &[
+        "/switch/priconne/ca-bundle.crt",
         "/etc/ssl/certs/ca-certificates.crt",
         "/etc/pki/tls/certs/ca-bundle.crt",
     ];
