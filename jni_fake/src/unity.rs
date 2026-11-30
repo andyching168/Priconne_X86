@@ -129,7 +129,9 @@ pub fn post_handler_message(rt: &JniRuntime, callback: JHandle, msg: JHandle) {
     }
 }
 
-fn monotonic_nanos() -> i64 {
+/// CLOCK_MONOTONIC, the clock of Android's System.nanoTime and Choreographer frame times (the guest's native code
+/// reads it too, and Unity mixes the two)
+pub(crate) fn monotonic_nanos() -> i64 {
     #[repr(C)]
     struct Timespec {
         tv_sec: i64,

@@ -926,12 +926,9 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                     .unwrap_or(0);
                 Ok(JniRet::Long(ms))
             })
+            // Android's nanoTime is CLOCK_MONOTONIC, not wall time: Unity subtracts native monotonic readings from it
             .static_method("nanoTime", "()J", |_, _, _| {
-                let ns = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_nanos() as i64)
-                    .unwrap_or(0);
-                Ok(JniRet::Long(ns))
+                Ok(JniRet::Long(crate::unity::monotonic_nanos()))
             })
             .static_method("loadLibrary", "(Ljava/lang/String;)V", |_, _, _| Ok(JniRet::Void))
             .build(),
