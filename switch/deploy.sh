@@ -61,7 +61,7 @@ mkdir -p "$OUT"
 if [ "$NO_BUILD" = 0 ]; then
     if [ -n "$BUILD_HOST" ]; then
         echo "==> sync + build on $BUILD_HOST"
-        rsync -a --delete --exclude build --exclude out --exclude tools --exclude '*.nro' \
+        rsync -a --delete --exclude build --exclude out --exclude /tools --exclude '*.nro' \
             "$HERE/" "$BUILD_HOST:$BUILD_DIR/switch/"
         ssh "$BUILD_HOST" "cd $BUILD_DIR && ./switch/build.sh $TARGET -j\$(nproc)" | tail -3
         scp -q "$BUILD_HOST:$BUILD_DIR/switch/$TARGET/$TARGET.nro" "$NRO"

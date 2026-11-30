@@ -39,3 +39,6 @@ __pycache__/
 *.nacp
 switch/*/out/
 switch/tools/
+
+# ScarletNX sources copied in by switch/scarletnx_sync.sh (GPL-3.0-or-later, not ours to commit)
+switch/third_party/

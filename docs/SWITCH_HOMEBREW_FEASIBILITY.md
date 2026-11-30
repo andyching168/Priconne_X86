@@ -121,7 +121,7 @@ recompiler 留作 fallback，用在除錯（單步、trace）或真的需要模�
 1. **M0 – NVK smoke test** ✅（2026-11-30，實機，title takeover 模式，`switch/nvk_smoke`）：結果見下方。
 2. **M1 – 原生 loader** ✅（2026-11-30，實機，`switch/m1_loader`）：通用的 Horizon .so loader 加上 bionic TLS。結果見下方。
    **M1b** ✅（2026-11-30，實機）：原生 bionic 相容層 `switch/bionic/`。結果見下方「M1b 實測結果」。
-3. **M2 – GLES 三角形**：NDK 編的 GLES3 小程式，走 `gles2*.c` → NVK。
+3. **M2 – GLES 三角形** ✅（2026-11-30，實機，`switch/m2_gles`）：NDK 風格的 GLES3 小程式，走 ScarletNX 的 `hle_egl.c`／`gles2*.c` → NVK。結果見下方「M2 實測結果」。
 4. **M3 – jni_fake no_std**：先在 Linux 上以 `no_std` 編譯通過，再交叉編到 Switch。
 5. **M4 – Unity 6 開機**，畫面到 Cygames splash。
 6. **M5 – 音訊、影片、網路、登入**。
@@ -262,6 +262,33 @@ ScarletNX 處理的各種 ABI 差異（結構佈局、errno、flag、`rand` 序�
 - **mmap 會直接佔用實體記憶體**：Horizon 沒有 lazy commit，大塊的 `PROT_NONE` 預留會真的吃掉記憶體。
 - **time zone**：目前只算出固定的時差，沒有處理日光節約時間。
 
+### M2 實測結果：EGL／GLES 3 跑在 NVK 上
+
+ScarletNX 的 EGL 和 GLES 2/3 over Vulkan 整包重用，原始碼一行都沒改。`switch/scarletnx_sync.sh` 把已套 patch 的 ScarletNX 原始碼複製到 `switch/third_party/`（gitignored，不進版控）。銜接的部分在 `switch/gles_nx/`（GPL-3.0-or-later，因為會和 ScarletNX 一起連結）：
+
+- **`adapter/`**：原生呼叫轉 ScarletNX HLE handler。`.text` 裡預先組好 2048 個 trampoline，每個 8 bytes（`mov x16,#i; b stub`），共用的 stub 把 x0–x8、呼叫端 SP（stack 參數從這裡讀）、q0–q7 和 TPIDR_EL0 填進 stack 上的 `CPU` 結構，呼叫 `handler(&cpu, data)`，再把 x0/x1/q0 帶回去。不需要在執行期產生程式碼。`hle_f`／`hle_d`／`hle_call` 這些輔助函式也改成原生實作。實機測試 `m2_adapter_test` **32/32 PASS**（0–12 個整數參數、浮點混合、callee-saved 暫存器、6 條執行緒並行、pool 用盡）。
+- **`vk/`**：`hle_vulkan_host.h` 的 NVK 實作。**nxvk 的 `libnvk.a` 沒有匯出任何 `vk*` 函式，只有 ICD 的 `vk_icdGetInstanceProcAddr`**；ScarletNX 的 GLES 程式碼只有 `vkGetInstanceProcAddr` 是直接呼叫，其餘都經過自己的函式表，所以只要用 ICD 入口定義這一個函式就夠了。`VK_KHR_android_surface` 換成 `VK_NN_vi_surface`；同一個視窗只建一個 VI surface 並用 refcount 共用。實機測試 `m2_vkhost_smoke` 兩輪建立／拆除都 PASS，60.5 fps。
+- **`port/`**：用 devkitA64 編 ScarletNX 的 `hle_egl.c`、`hle_gles.c`、`gles2*.c`、`gles_vk.c`、`common/gpu/gl/`、`glslc/`，產生 SPIR-V header 和 glslc 的 keyword 表，並補上 `hle.h` 需要的函式（`hle_symbol`／`hle_find` 給 `eglGetProcAddress` 用，回傳的函式指標和 loader 拿到的是同一批）。名稱重複時照 ScarletNX `hle.c` 的規則處理（GLES 1.1 和 2/3 都有的名稱依目前的 context 分派）。ScarletNX 缺的 `eglSurfaceAttrib` 在 `nx_egl_extra.c` 補上。總共 **441 個 EGL/GLES 名稱**。
+
+實機結果（`switch/deploy.sh m2_gles`）：
+
+- guest `.so` 直接匯入遊戲用到的那 35 個 EGL/GL 名稱，其餘 31 個 `gl*` 透過 `eglGetProcAddress` 取得，跟 Unity 的用法一樣。**36 個 import 全部解析，0 unresolved。**
+- **55/55 PASS**：
+  - EGL：config（RGBA8888 D24 S8 ES3）、window surface、ES 3 context、MakeCurrent、SwapInterval、QuerySurface。
+  - GL：字串回報 `OpenGL ES 3.1`，限制值也都查過。
+  - 繪圖：GLSL ES 3.00 shader 編譯與連結、VBO 和 VAO、rotating triangle、貼圖 quad，加上 `glTexSubImage2D`。
+  - 讀回：`glReadPixels` 驗證背景色、三角形顏色和貼圖方向。
+  - pbuffer：繪圖和讀回，再切回視窗。
+  - 拆除：Destroy 和 Terminate 都成功。
+- **60.2 fps**（598 幀約 9.9 s，FIFO），`eglSwapBuffers` 0 次失敗。
+- 遊戲 .so 直接匯入的 35 個 M2 名稱現在都有了（`docs/switch_unresolved_imports.tsv` 的 `after_m2` 欄）。剩下的 77 個屬於 M4（40）和 M5（37）。
+
+**還沒驗證的**：
+
+- 只測了單一執行緒的 context。Unity 會在 render thread 上 MakeCurrent，也可能有 shared context。
+- 每次 GL 呼叫的 trampoline 要清空約 900 bytes 的 `CPU` 結構，draw call 很多時可能要只清 handler 會讀的欄位。
+- ETC2 貼圖仍然沒有解碼的備援（見 M0）。
+
 ### 開發迴圈（實際用起來的樣子）
 
 - **`switch/deploy.sh <target>`**：完全自動。
@@ -282,7 +309,7 @@ ScarletNX 處理的各種 ABI 差異（結構佈局、errno、flag、`rand` 序�
 - [x] ScarletNX 的 compute shader 有沒有用到 storage image（有：`gles_rgb.comp`，實機 PASS）
 - [ ] Priconne 的貼圖是 ASTC 還是 ETC2（NVK 在 X1 上沒有開 `textureCompressionETC2`）
 - [ ] CPU heap 和 NVK 該怎麼分配這 3.2 GB
-- [ ] HLE adapter 有沒有依賴 `CPU` 結構裡 x0–x7/v0–v7 以外的狀態（例如 stack 參數的讀法、`x30`）
+- [x] HLE adapter 有沒有依賴 `CPU` 結構裡 x0–x7/v0–v7 以外的狀態：GLES/EGL 只讀 x0–x7、stack 參數（`x[31]`）和 v0–v7，adapter 全部有填（M2）
 - [ ] Unity 6 的 libunity 有沒有跟時間凍結類似、需要 hook 的問題
 - [ ] SD 卡小檔 I/O 對下載快取的影響
 - [ ] 遊戲伺服器是否檢查裝置／root 特徵

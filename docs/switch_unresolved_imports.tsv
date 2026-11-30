@@ -1,476 +1,476 @@
-category	symbol	scarletnx_hle	after_m1b
-dl/cxa/unwind	__cxa_atexit	scarletnx	bionic layer
-dl/cxa/unwind	__cxa_finalize	scarletnx	bionic layer
-dl/cxa/unwind	dladdr	scarletnx	bionic layer
-dl/cxa/unwind	dlclose	scarletnx	bionic layer
-dl/cxa/unwind	dlerror	scarletnx	bionic layer
-dl/cxa/unwind	dl_iterate_phdr	scarletnx	bionic layer
-dl/cxa/unwind	dlopen	scarletnx	bionic layer
-dl/cxa/unwind	dlsym	scarletnx	bionic layer
-dl/cxa/unwind	__register_atfork	scarletnx	bionic layer
-EGL/GLES	eglChooseConfig	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglCreateContext	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglCreatePbufferSurface	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglCreateWindowSurface	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglDestroyContext	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglDestroySurface	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglGetConfigAttrib	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglGetCurrentContext	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglGetCurrentSurface	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglGetDisplay	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglGetError	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglGetProcAddress	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglInitialize	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglMakeCurrent	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglQueryString	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglQuerySurface	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglSurfaceAttrib	-	M2 (EGL/GLES)
-EGL/GLES	eglSwapBuffers	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglSwapInterval	scarletnx	M2 (EGL/GLES)
-EGL/GLES	eglTerminate	scarletnx	M2 (EGL/GLES)
-EGL/GLES	glActiveTexture	scarletnx	M2 (EGL/GLES)
-EGL/GLES	glBindBuffer	scarletnx	M2 (EGL/GLES)
-EGL/GLES	glBindTexture	scarletnx	M2 (EGL/GLES)
-EGL/GLES	glBufferData	scarletnx	M2 (EGL/GLES)
-EGL/GLES	glDeleteBuffers	scarletnx	M2 (EGL/GLES)
-EGL/GLES	glDeleteTextures	scarletnx	M2 (EGL/GLES)
-EGL/GLES	glGenBuffers	scarletnx	M2 (EGL/GLES)
-EGL/GLES	glGenTextures	scarletnx	M2 (EGL/GLES)
-EGL/GLES	glGetError	scarletnx	M2 (EGL/GLES)
-EGL/GLES	glGetIntegerv	scarletnx	M2 (EGL/GLES)
-EGL/GLES	glGetString	scarletnx	M2 (EGL/GLES)
-EGL/GLES	glTexImage2D	scarletnx	M2 (EGL/GLES)
-EGL/GLES	glTexParameterf	scarletnx	M2 (EGL/GLES)
-EGL/GLES	glTexParameteri	scarletnx	M2 (EGL/GLES)
-EGL/GLES	glTexSubImage2D	scarletnx	M2 (EGL/GLES)
-fortify _chk	__FD_ISSET_chk	scarletnx	bionic layer
-fortify _chk	__FD_SET_chk	scarletnx	bionic layer
-fortify _chk	__memcpy_chk	scarletnx	bionic layer
-fortify _chk	__strlen_chk	scarletnx	bionic layer
-libandroid	AAsset_close	scarletnx	M4 (libandroid)
-libandroid	AAsset_getLength64	scarletnx	M4 (libandroid)
-libandroid	AAssetManager_fromJava	scarletnx	M4 (libandroid)
-libandroid	AAssetManager_open	scarletnx	M4 (libandroid)
-libandroid	AAsset_openFileDescriptor64	scarletnx	M4 (libandroid)
-libandroid	AAsset_read	scarletnx	M4 (libandroid)
-libandroid	AAsset_seek	scarletnx	M4 (libandroid)
-libandroid	AHardwareBuffer_acquire	-	M4 (libandroid)
-libandroid	AHardwareBuffer_describe	-	M4 (libandroid)
-libandroid	AHardwareBuffer_fromHardwareBuffer	-	M4 (libandroid)
-libandroid	AHardwareBuffer_release	-	M4 (libandroid)
-libandroid	ALooper_acquire	scarletnx	M4 (libandroid)
-libandroid	ALooper_addFd	scarletnx	M4 (libandroid)
-libandroid	ALooper_forThread	scarletnx	M4 (libandroid)
-libandroid	ALooper_pollOnce	scarletnx	M4 (libandroid)
-libandroid	ALooper_prepare	scarletnx	M4 (libandroid)
-libandroid	ALooper_release	scarletnx	M4 (libandroid)
-libandroid	ALooper_removeFd	scarletnx	M4 (libandroid)
-libandroid	ALooper_wake	scarletnx	M4 (libandroid)
-libandroid	ANativeWindow_acquire	scarletnx	M4 (libandroid)
-libandroid	ANativeWindow_fromSurface	scarletnx	M4 (libandroid)
-libandroid	ANativeWindow_getHeight	scarletnx	M4 (libandroid)
-libandroid	ANativeWindow_getWidth	scarletnx	M4 (libandroid)
-libandroid	ANativeWindow_release	scarletnx	M4 (libandroid)
-libandroid	ANativeWindow_setBuffersGeometry	scarletnx	M4 (libandroid)
-libandroid	ASensorEventQueue_disableSensor	scarletnx	M4 (libandroid)
-libandroid	ASensorEventQueue_enableSensor	scarletnx	M4 (libandroid)
-libandroid	ASensorEventQueue_getEvents	scarletnx	M4 (libandroid)
-libandroid	ASensorEventQueue_hasEvents	scarletnx	M4 (libandroid)
-libandroid	ASensorEventQueue_setEventRate	scarletnx	M4 (libandroid)
-libandroid	ASensor_getMinDelay	-	M4 (libandroid)
-libandroid	ASensor_getName	-	M4 (libandroid)
-libandroid	ASensor_getResolution	-	M4 (libandroid)
-libandroid	ASensor_getType	-	M4 (libandroid)
-libandroid	ASensor_getVendor	-	M4 (libandroid)
-libandroid	ASensorManager_createEventQueue	scarletnx	M4 (libandroid)
-libandroid	ASensorManager_destroyEventQueue	scarletnx	M4 (libandroid)
-libandroid	ASensorManager_getDefaultSensor	scarletnx	M4 (libandroid)
-libandroid	ASensorManager_getInstance	scarletnx	M4 (libandroid)
-libandroid	ASensorManager_getSensorList	scarletnx	M4 (libandroid)
-liblog/android	__android_log_buf_write	-	bionic layer
-liblog/android	__android_log_vprint	scarletnx	bionic layer
-liblog/android	__android_log_write	scarletnx	bionic layer
-liblog/android	android_set_abort_message	scarletnx	bionic layer
-libm	acosf	scarletnx	bionic layer
-libm	acosh	-	bionic layer
-libm	acos	scarletnx	bionic layer
-libm	asinf	scarletnx	bionic layer
-libm	asinh	-	bionic layer
-libm	asin	scarletnx	bionic layer
-libm	atan2f	scarletnx	bionic layer
-libm	atan2	scarletnx	bionic layer
-libm	atanf	scarletnx	bionic layer
-libm	atanh	-	bionic layer
-libm	atan	scarletnx	bionic layer
-libm	cbrtf	scarletnx	bionic layer
-libm	cosh	scarletnx	bionic layer
-libm	exp2f	scarletnx	bionic layer
-libm	exp2	scarletnx	bionic layer
-libm	expf	scarletnx	bionic layer
-libm	hypot	-	bionic layer
-libm	hypotf	-	bionic layer
-libm	ldexpf	scarletnx	bionic layer
-libm	ldexp	scarletnx	bionic layer
-libm	log10f	scarletnx	bionic layer
-libm	log10	scarletnx	bionic layer
-libm	log2f	scarletnx	bionic layer
-libm	logb	-	bionic layer
-libm	logf	scarletnx	bionic layer
-libm	modff	scarletnx	bionic layer
-libm	modf	scarletnx	bionic layer
-libm	nearbyintf	-	bionic layer
-libm	powf	scarletnx	bionic layer
-libm	scalbn	-	bionic layer
-libm	sincosf	scarletnx	bionic layer
-libm	sincos	scarletnx	bionic layer
-libm	sinh	scarletnx	bionic layer
-libm	tanf	scarletnx	bionic layer
-libm	tanhf	scarletnx	bionic layer
-libm	tanh	scarletnx	bionic layer
-libm	tan	scarletnx	bionic layer
-libm	trunc	scarletnx	bionic layer
-malloc	posix_memalign	scarletnx	bionic layer
-mediandk	AMediaCodec_configure	-	M5 (media/audio/network)
-mediandk	AMediaCodec_createDecoderByType	scarletnx	M5 (media/audio/network)
-mediandk	AMediaCodec_delete	-	M5 (media/audio/network)
-mediandk	AMediaCodec_dequeueInputBuffer	-	M5 (media/audio/network)
-mediandk	AMediaCodec_dequeueOutputBuffer	-	M5 (media/audio/network)
-mediandk	AMediaCodec_flush	-	M5 (media/audio/network)
-mediandk	AMediaCodec_getInputBuffer	-	M5 (media/audio/network)
-mediandk	AMediaCodec_getOutputBuffer	-	M5 (media/audio/network)
-mediandk	AMediaCodec_getOutputFormat	-	M5 (media/audio/network)
-mediandk	AMediaCodec_queueInputBuffer	-	M5 (media/audio/network)
-mediandk	AMediaCodec_releaseOutputBuffer	-	M5 (media/audio/network)
-mediandk	AMediaCodec_start	-	M5 (media/audio/network)
-mediandk	AMediaCodec_stop	-	M5 (media/audio/network)
-mediandk	AMediaExtractor_advance	-	M5 (media/audio/network)
-mediandk	AMediaExtractor_delete	-	M5 (media/audio/network)
-mediandk	AMediaExtractor_getSampleTime	-	M5 (media/audio/network)
-mediandk	AMediaExtractor_getSampleTrackIndex	-	M5 (media/audio/network)
-mediandk	AMediaExtractor_getTrackCount	-	M5 (media/audio/network)
-mediandk	AMediaExtractor_getTrackFormat	-	M5 (media/audio/network)
-mediandk	AMediaExtractor_new	scarletnx	M5 (media/audio/network)
-mediandk	AMediaExtractor_readSampleData	-	M5 (media/audio/network)
-mediandk	AMediaExtractor_seekTo	-	M5 (media/audio/network)
-mediandk	AMediaExtractor_selectTrack	-	M5 (media/audio/network)
-mediandk	AMediaExtractor_setDataSource	-	M5 (media/audio/network)
-mediandk	AMediaExtractor_setDataSourceFd	-	M5 (media/audio/network)
-mediandk	AMediaFormat_delete	-	M5 (media/audio/network)
-mediandk	AMediaFormat_getFloat	-	M5 (media/audio/network)
-mediandk	AMediaFormat_getInt32	-	M5 (media/audio/network)
-mediandk	AMediaFormat_getInt64	-	M5 (media/audio/network)
-mediandk	AMediaFormat_getString	-	M5 (media/audio/network)
-mediandk	AMediaFormat_setInt32	-	M5 (media/audio/network)
-network	accept	scarletnx	bionic layer
-network	bind	scarletnx	bionic layer
-network	connect	scarletnx	bionic layer
-network	getaddrinfo	scarletnx	bionic layer
-network	gethostbyaddr	scarletnx	M5 (media/audio/network)
-network	gethostbyname	scarletnx	bionic layer
-network	getifaddrs	-	bionic layer
-network	getpeername	scarletnx	bionic layer
-network	getsockname	scarletnx	bionic layer
-network	getsockopt	scarletnx	bionic layer
-network	if_nametoindex	-	bionic layer
-network	inet_addr	scarletnx	M5 (media/audio/network)
-network	inet_aton	scarletnx	M5 (media/audio/network)
-network	inet_ntop	scarletnx	M5 (media/audio/network)
-network	inet_pton	scarletnx	M5 (media/audio/network)
-network	listen	scarletnx	bionic layer
-network	poll	scarletnx	bionic layer
-network	recvfrom	scarletnx	bionic layer
-network	recvmsg	scarletnx	bionic layer
-network	recv	scarletnx	bionic layer
-network	select	scarletnx	bionic layer
-network	sendfile	scarletnx	bionic layer
-network	sendmsg	scarletnx	bionic layer
-network	send	scarletnx	bionic layer
-network	sendto	scarletnx	bionic layer
-network	setsockopt	scarletnx	bionic layer
-network	shutdown	scarletnx	bionic layer
-network	socketpair	scarletnx	bionic layer
-network	socket	scarletnx	bionic layer
-OpenSL ES	slCreateEngine	scarletnx	M5 (media/audio/network)
-other	alarm	-	bionic layer
-other	__assert2	scarletnx	bionic layer
-other	basename	scarletnx	bionic layer
-other	clock	scarletnx	bionic layer
-other	getegid	scarletnx	bionic layer
-other	gethostname	scarletnx	bionic layer
-other	getnameinfo	-	bionic layer
-other	getpwuid_r	-	bionic layer
-other	getpwuid	scarletnx	bionic layer
-other	__gnu_strerror_r	scarletnx	bionic layer
-other	inflateEnd	scarletnx	bionic layer
-other	inflateInit2_	scarletnx	bionic layer
-other	inflate	scarletnx	bionic layer
-other	link	scarletnx	bionic layer
-other	longjmp	scarletnx	bionic layer
-other	mremap	scarletnx	bionic layer
-other	nextafter	scarletnx	bionic layer
-other	process_vm_readv	-	bionic layer
-other	ptrace	scarletnx	bionic layer
-other	setbuf	-	bionic layer
-other	setjmp	scarletnx	bionic layer
-other	sigdelset	scarletnx	bionic layer
-other	sigfillset	scarletnx	bionic layer
-other	sigsuspend	scarletnx	bionic layer
-other	swprintf	-	bionic layer
-other	vasprintf	scarletnx	bionic layer
-other	vsprintf	scarletnx	bionic layer
-posix file/mem	access	scarletnx	bionic layer
-posix file/mem	chmod	scarletnx	bionic layer
-posix file/mem	closedir	scarletnx	bionic layer
-posix file/mem	closelog	-	bionic layer
-posix file/mem	close	scarletnx	bionic layer
-posix file/mem	dup2	scarletnx	bionic layer
-posix file/mem	dup	scarletnx	bionic layer
-posix file/mem	ioctl	scarletnx	bionic layer
-posix file/mem	lseek64	scarletnx	bionic layer
-posix file/mem	lseek	scarletnx	bionic layer
-posix file/mem	lstat	scarletnx	bionic layer
-posix file/mem	madvise	scarletnx	bionic layer
-posix file/mem	mkdir	scarletnx	bionic layer
-posix file/mem	mmap	scarletnx	bionic layer
-posix file/mem	mprotect	scarletnx	bionic layer
-posix file/mem	munmap	scarletnx	bionic layer
-posix file/mem	opendir	scarletnx	bionic layer
-posix file/mem	openlog	-	bionic layer
-posix file/mem	open	scarletnx	bionic layer
-posix file/mem	pipe	scarletnx	bionic layer
-posix file/mem	pread	scarletnx	bionic layer
-posix file/mem	pwrite	scarletnx	bionic layer
-posix file/mem	readdir	scarletnx	bionic layer
-posix file/mem	readlink	scarletnx	bionic layer
-posix file/mem	read	scarletnx	bionic layer
-posix file/mem	realpath	-	bionic layer
-posix file/mem	rmdir	scarletnx	bionic layer
-posix file/mem	statfs	-	bionic layer
-posix file/mem	stat	scarletnx	bionic layer
-posix file/mem	symlink	scarletnx	bionic layer
-posix file/mem	syscall	scarletnx	bionic layer
-posix file/mem	truncate	scarletnx	bionic layer
-posix file/mem	unlink	scarletnx	bionic layer
-posix file/mem	utimes	-	bionic layer
-posix file/mem	utime	scarletnx	bionic layer
-posix file/mem	write	scarletnx	bionic layer
-posix file/mem	writev	scarletnx	bionic layer
-process/signal/env	execl	scarletnx	bionic layer
-process/signal/env	_exit	scarletnx	bionic layer
-process/signal/env	exit	scarletnx	bionic layer
-process/signal/env	getauxval	-	bionic layer
-process/signal/env	getenv	scarletnx	bionic layer
-process/signal/env	geteuid	scarletnx	bionic layer
-process/signal/env	getpagesize	scarletnx	bionic layer
-process/signal/env	getpid	scarletnx	bionic layer
-process/signal/env	getpriority	scarletnx	bionic layer
-process/signal/env	gettid	scarletnx	bionic layer
-process/signal/env	getuid	scarletnx	bionic layer
-process/signal/env	kill	scarletnx	bionic layer
-process/signal/env	prctl	scarletnx	bionic layer
-process/signal/env	raise	scarletnx	bionic layer
-process/signal/env	setenv	scarletnx	bionic layer
-process/signal/env	setpriority	scarletnx	bionic layer
-process/signal/env	sigaction	scarletnx	bionic layer
-process/signal/env	sigaddset	scarletnx	bionic layer
-process/signal/env	sigaltstack	scarletnx	bionic layer
-process/signal/env	sigemptyset	scarletnx	bionic layer
-process/signal/env	signal	scarletnx	bionic layer
-process/signal/env	sysconf	scarletnx	bionic layer
-process/signal/env	syslog	scarletnx	bionic layer
-process/signal/env	__system_property_find	-	bionic layer
-process/signal/env	__system_property_get	scarletnx	bionic layer
-process/signal/env	__system_property_read	-	bionic layer
-process/signal/env	uname	scarletnx	bionic layer
-process/signal/env	unsetenv	scarletnx	bionic layer
-process/signal/env	waitpid	scarletnx	bionic layer
-pthread/sched	pthread_attr_destroy	scarletnx	bionic layer
-pthread/sched	pthread_attr_getstack	scarletnx	bionic layer
-pthread/sched	pthread_attr_init	scarletnx	bionic layer
-pthread/sched	pthread_attr_setdetachstate	scarletnx	bionic layer
-pthread/sched	pthread_attr_setschedparam	scarletnx	bionic layer
-pthread/sched	pthread_attr_setschedpolicy	scarletnx	bionic layer
-pthread/sched	pthread_attr_setstacksize	scarletnx	bionic layer
-pthread/sched	pthread_condattr_destroy	scarletnx	bionic layer
-pthread/sched	pthread_condattr_init	scarletnx	bionic layer
-pthread/sched	pthread_condattr_setclock	-	bionic layer
-pthread/sched	pthread_cond_broadcast	scarletnx	bionic layer
-pthread/sched	pthread_cond_destroy	scarletnx	bionic layer
-pthread/sched	pthread_cond_init	scarletnx	bionic layer
-pthread/sched	pthread_cond_signal	scarletnx	bionic layer
-pthread/sched	pthread_cond_timedwait	scarletnx	bionic layer
-pthread/sched	pthread_cond_wait	scarletnx	bionic layer
-pthread/sched	pthread_create	scarletnx	bionic layer
-pthread/sched	pthread_detach	scarletnx	bionic layer
-pthread/sched	pthread_equal	scarletnx	bionic layer
-pthread/sched	pthread_exit	scarletnx	bionic layer
-pthread/sched	pthread_getattr_np	scarletnx	bionic layer
-pthread/sched	pthread_getschedparam	scarletnx	bionic layer
-pthread/sched	pthread_getspecific	scarletnx	bionic layer
-pthread/sched	pthread_join	scarletnx	bionic layer
-pthread/sched	pthread_key_create	scarletnx	bionic layer
-pthread/sched	pthread_key_delete	scarletnx	bionic layer
-pthread/sched	pthread_kill	scarletnx	bionic layer
-pthread/sched	pthread_mutexattr_destroy	scarletnx	bionic layer
-pthread/sched	pthread_mutexattr_init	scarletnx	bionic layer
-pthread/sched	pthread_mutexattr_settype	scarletnx	bionic layer
-pthread/sched	pthread_mutex_destroy	scarletnx	bionic layer
-pthread/sched	pthread_mutex_init	scarletnx	bionic layer
-pthread/sched	pthread_mutex_lock	scarletnx	bionic layer
-pthread/sched	pthread_mutex_trylock	scarletnx	bionic layer
-pthread/sched	pthread_mutex_unlock	scarletnx	bionic layer
-pthread/sched	pthread_once	scarletnx	bionic layer
-pthread/sched	pthread_rwlock_init	-	bionic layer
-pthread/sched	pthread_rwlock_rdlock	scarletnx	bionic layer
-pthread/sched	pthread_rwlock_unlock	-	bionic layer
-pthread/sched	pthread_rwlock_wrlock	scarletnx	bionic layer
-pthread/sched	pthread_self	scarletnx	bionic layer
-pthread/sched	pthread_setname_np	scarletnx	bionic layer
-pthread/sched	pthread_setspecific	scarletnx	bionic layer
-pthread/sched	pthread_sigmask	scarletnx	bionic layer
-pthread/sched	sched_yield	scarletnx	bionic layer
-pthread/sched	sem_destroy	scarletnx	bionic layer
-pthread/sched	sem_getvalue	scarletnx	bionic layer
-pthread/sched	sem_init	scarletnx	bionic layer
-pthread/sched	sem_post	scarletnx	bionic layer
-pthread/sched	sem_timedwait	scarletnx	bionic layer
-pthread/sched	sem_trywait	scarletnx	bionic layer
-pthread/sched	sem_wait	scarletnx	bionic layer
-stdio(FILE*)	clearerr	scarletnx	bionic layer
-stdio(FILE*)	fchmod	scarletnx	bionic layer
-stdio(FILE*)	fchown	-	bionic layer
-stdio(FILE*)	fclose	scarletnx	bionic layer
-stdio(FILE*)	fcntl	scarletnx	bionic layer
-stdio(FILE*)	fdopen	scarletnx	bionic layer
-stdio(FILE*)	feof	scarletnx	bionic layer
-stdio(FILE*)	ferror	scarletnx	bionic layer
-stdio(FILE*)	fflush	scarletnx	bionic layer
-stdio(FILE*)	fgetc	scarletnx	bionic layer
-stdio(FILE*)	fgets	scarletnx	bionic layer
-stdio(FILE*)	fileno	scarletnx	bionic layer
-stdio(FILE*)	flock	scarletnx	bionic layer
-stdio(FILE*)	fmodf	scarletnx	bionic layer
-stdio(FILE*)	fmod	scarletnx	bionic layer
-stdio(FILE*)	fnmatch	-	bionic layer
-stdio(FILE*)	fopen	scarletnx	bionic layer
-stdio(FILE*)	fork	scarletnx	bionic layer
-stdio(FILE*)	fprintf	scarletnx	bionic layer
-stdio(FILE*)	fputc	scarletnx	bionic layer
-stdio(FILE*)	fputs	scarletnx	bionic layer
-stdio(FILE*)	fread	scarletnx	bionic layer
-stdio(FILE*)	freeaddrinfo	scarletnx	bionic layer
-stdio(FILE*)	freeifaddrs	-	bionic layer
-stdio(FILE*)	freelocale	scarletnx	bionic layer
-stdio(FILE*)	fscanf	scarletnx	bionic layer
-stdio(FILE*)	fseeko	-	bionic layer
-stdio(FILE*)	fseek	scarletnx	bionic layer
-stdio(FILE*)	fstat	scarletnx	bionic layer
-stdio(FILE*)	fsync	scarletnx	bionic layer
-stdio(FILE*)	ftello	-	bionic layer
-stdio(FILE*)	ftell	scarletnx	bionic layer
-stdio(FILE*)	ftruncate	scarletnx	bionic layer
-stdio(FILE*)	futimens	-	bionic layer
-stdio(FILE*)	fwrite	scarletnx	bionic layer
-stdio(FILE*)	getcwd	scarletnx	bionic layer
-stdio(FILE*)	printf	scarletnx	bionic layer
-stdio(FILE*)	puts	scarletnx	bionic layer
-stdio(FILE*)	remove	scarletnx	bionic layer
-stdio(FILE*)	rename	scarletnx	bionic layer
-stdio(FILE*)	rewind	-	bionic layer
-stdio(FILE*)	sscanf	scarletnx	bionic layer
-stdio(FILE*)	vfprintf	scarletnx	bionic layer
-stdio(FILE*)	vprintf	scarletnx	bionic layer
-stdio(FILE*)	vsscanf	scarletnx	bionic layer
-stdlib misc	bsearch	scarletnx	bionic layer
-stdlib misc	div	scarletnx	bionic layer
-stdlib misc	lrand48	scarletnx	bionic layer
-stdlib misc	rand	scarletnx	bionic layer
-stdlib misc	srand48	scarletnx	bionic layer
-stdlib misc	srand	scarletnx	bionic layer
-string/locale	atol	scarletnx	bionic layer
-string/locale	btowc	scarletnx	bionic layer
-string/locale	__ctype_get_mb_cur_max	scarletnx	bionic layer
-string/locale	isatty	scarletnx	bionic layer
-string/locale	islower	scarletnx	bionic layer
-string/locale	isspace	scarletnx	bionic layer
-string/locale	iswalpha_l	-	bionic layer
-string/locale	iswblank_l	-	bionic layer
-string/locale	iswcntrl_l	-	bionic layer
-string/locale	iswdigit_l	-	bionic layer
-string/locale	iswlower_l	-	bionic layer
-string/locale	iswprint_l	-	bionic layer
-string/locale	iswpunct_l	-	bionic layer
-string/locale	iswspace_l	-	bionic layer
-string/locale	iswupper_l	-	bionic layer
-string/locale	iswxdigit_l	-	bionic layer
-string/locale	isxdigit	scarletnx	bionic layer
-string/locale	localeconv	-	bionic layer
-string/locale	mbrlen	-	bionic layer
-string/locale	mbrtowc	scarletnx	bionic layer
-string/locale	mbsnrtowcs	-	bionic layer
-string/locale	mbsrtowcs	-	bionic layer
-string/locale	mbtowc	-	bionic layer
-string/locale	memalign	scarletnx	bionic layer
-string/locale	memrchr	scarletnx	bionic layer
-string/locale	newlocale	scarletnx	bionic layer
-string/locale	setlocale	scarletnx	bionic layer
-string/locale	strcasecmp	scarletnx	bionic layer
-string/locale	strcasestr	scarletnx	bionic layer
-string/locale	strcat	scarletnx	bionic layer
-string/locale	strcoll_l	-	bionic layer
-string/locale	strcspn	scarletnx	bionic layer
-string/locale	strerror_r	scarletnx	bionic layer
-string/locale	strerror	scarletnx	bionic layer
-string/locale	strlcpy	scarletnx	bionic layer
-string/locale	strncat	scarletnx	bionic layer
-string/locale	strndup	scarletnx	bionic layer
-string/locale	strnlen	scarletnx	bionic layer
-string/locale	strpbrk	scarletnx	bionic layer
-string/locale	strspn	scarletnx	bionic layer
-string/locale	strtod	scarletnx	bionic layer
-string/locale	strtof	scarletnx	bionic layer
-string/locale	strtok_r	scarletnx	bionic layer
-string/locale	strtold	-	bionic layer
-string/locale	strtold_l	-	bionic layer
-string/locale	strtoll_l	-	bionic layer
-string/locale	strtoll	scarletnx	bionic layer
-string/locale	strtoull_l	-	bionic layer
-string/locale	strtoull	scarletnx	bionic layer
-string/locale	strxfrm_l	-	bionic layer
-string/locale	towlower_l	-	bionic layer
-string/locale	towlower	scarletnx	bionic layer
-string/locale	towupper_l	-	bionic layer
-string/locale	uselocale	scarletnx	bionic layer
-string/locale	wcrtomb	scarletnx	bionic layer
-string/locale	wcscoll_l	-	bionic layer
-string/locale	wcslen	scarletnx	bionic layer
-string/locale	wcsnrtombs	-	bionic layer
-string/locale	wcstod	-	bionic layer
-string/locale	wcstof	-	bionic layer
-string/locale	wcstol	-	bionic layer
-string/locale	wcstold	-	bionic layer
-string/locale	wcstoll	-	bionic layer
-string/locale	wcstoul	-	bionic layer
-string/locale	wcstoull	-	bionic layer
-string/locale	wcsxfrm_l	-	bionic layer
-string/locale	wctob	scarletnx	bionic layer
-string/locale	wmemchr	scarletnx	bionic layer
-string/locale	wmemcmp	scarletnx	bionic layer
-time	clock_getres	scarletnx	bionic layer
-time	clock_gettime	scarletnx	bionic layer
-time	clock_nanosleep	scarletnx	bionic layer
-time	difftime	scarletnx	bionic layer
-time	gettimeofday	scarletnx	bionic layer
-time	gmtime_r	scarletnx	bionic layer
-time	gmtime	scarletnx	bionic layer
-time	localtime_r	scarletnx	bionic layer
-time	localtime	scarletnx	bionic layer
-time	mktime	scarletnx	bionic layer
-time	nanosleep	scarletnx	bionic layer
-time	sleep	scarletnx	bionic layer
-time	strftime_l	-	bionic layer
-time	strftime	scarletnx	bionic layer
-time	timer_create	-	bionic layer
-time	timer_settime	-	bionic layer
-time	time	scarletnx	bionic layer
-time	usleep	scarletnx	bionic layer
+category	symbol	scarletnx_hle	after_m1b	after_m2
+dl/cxa/unwind	__cxa_atexit	scarletnx	bionic layer	bionic layer
+dl/cxa/unwind	__cxa_finalize	scarletnx	bionic layer	bionic layer
+dl/cxa/unwind	dladdr	scarletnx	bionic layer	bionic layer
+dl/cxa/unwind	dlclose	scarletnx	bionic layer	bionic layer
+dl/cxa/unwind	dlerror	scarletnx	bionic layer	bionic layer
+dl/cxa/unwind	dl_iterate_phdr	scarletnx	bionic layer	bionic layer
+dl/cxa/unwind	dlopen	scarletnx	bionic layer	bionic layer
+dl/cxa/unwind	dlsym	scarletnx	bionic layer	bionic layer
+dl/cxa/unwind	__register_atfork	scarletnx	bionic layer	bionic layer
+EGL/GLES	eglChooseConfig	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglCreateContext	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglCreatePbufferSurface	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglCreateWindowSurface	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglDestroyContext	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglDestroySurface	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglGetConfigAttrib	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglGetCurrentContext	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglGetCurrentSurface	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglGetDisplay	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglGetError	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglGetProcAddress	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglInitialize	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglMakeCurrent	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglQueryString	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglQuerySurface	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglSurfaceAttrib	-	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglSwapBuffers	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglSwapInterval	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	eglTerminate	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	glActiveTexture	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	glBindBuffer	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	glBindTexture	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	glBufferData	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	glDeleteBuffers	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	glDeleteTextures	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	glGenBuffers	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	glGenTextures	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	glGetError	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	glGetIntegerv	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	glGetString	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	glTexImage2D	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	glTexParameterf	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	glTexParameteri	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+EGL/GLES	glTexSubImage2D	scarletnx	M2 (EGL/GLES)	gles_nx (M2)
+fortify _chk	__FD_ISSET_chk	scarletnx	bionic layer	bionic layer
+fortify _chk	__FD_SET_chk	scarletnx	bionic layer	bionic layer
+fortify _chk	__memcpy_chk	scarletnx	bionic layer	bionic layer
+fortify _chk	__strlen_chk	scarletnx	bionic layer	bionic layer
+libandroid	AAsset_close	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	AAsset_getLength64	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	AAssetManager_fromJava	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	AAssetManager_open	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	AAsset_openFileDescriptor64	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	AAsset_read	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	AAsset_seek	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	AHardwareBuffer_acquire	-	M4 (libandroid)	M4 (libandroid)
+libandroid	AHardwareBuffer_describe	-	M4 (libandroid)	M4 (libandroid)
+libandroid	AHardwareBuffer_fromHardwareBuffer	-	M4 (libandroid)	M4 (libandroid)
+libandroid	AHardwareBuffer_release	-	M4 (libandroid)	M4 (libandroid)
+libandroid	ALooper_acquire	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ALooper_addFd	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ALooper_forThread	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ALooper_pollOnce	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ALooper_prepare	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ALooper_release	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ALooper_removeFd	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ALooper_wake	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ANativeWindow_acquire	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ANativeWindow_fromSurface	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ANativeWindow_getHeight	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ANativeWindow_getWidth	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ANativeWindow_release	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ANativeWindow_setBuffersGeometry	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ASensorEventQueue_disableSensor	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ASensorEventQueue_enableSensor	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ASensorEventQueue_getEvents	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ASensorEventQueue_hasEvents	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ASensorEventQueue_setEventRate	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ASensor_getMinDelay	-	M4 (libandroid)	M4 (libandroid)
+libandroid	ASensor_getName	-	M4 (libandroid)	M4 (libandroid)
+libandroid	ASensor_getResolution	-	M4 (libandroid)	M4 (libandroid)
+libandroid	ASensor_getType	-	M4 (libandroid)	M4 (libandroid)
+libandroid	ASensor_getVendor	-	M4 (libandroid)	M4 (libandroid)
+libandroid	ASensorManager_createEventQueue	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ASensorManager_destroyEventQueue	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ASensorManager_getDefaultSensor	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ASensorManager_getInstance	scarletnx	M4 (libandroid)	M4 (libandroid)
+libandroid	ASensorManager_getSensorList	scarletnx	M4 (libandroid)	M4 (libandroid)
+liblog/android	__android_log_buf_write	-	bionic layer	bionic layer
+liblog/android	__android_log_vprint	scarletnx	bionic layer	bionic layer
+liblog/android	__android_log_write	scarletnx	bionic layer	bionic layer
+liblog/android	android_set_abort_message	scarletnx	bionic layer	bionic layer
+libm	acosf	scarletnx	bionic layer	bionic layer
+libm	acosh	-	bionic layer	bionic layer
+libm	acos	scarletnx	bionic layer	bionic layer
+libm	asinf	scarletnx	bionic layer	bionic layer
+libm	asinh	-	bionic layer	bionic layer
+libm	asin	scarletnx	bionic layer	bionic layer
+libm	atan2f	scarletnx	bionic layer	bionic layer
+libm	atan2	scarletnx	bionic layer	bionic layer
+libm	atanf	scarletnx	bionic layer	bionic layer
+libm	atanh	-	bionic layer	bionic layer
+libm	atan	scarletnx	bionic layer	bionic layer
+libm	cbrtf	scarletnx	bionic layer	bionic layer
+libm	cosh	scarletnx	bionic layer	bionic layer
+libm	exp2f	scarletnx	bionic layer	bionic layer
+libm	exp2	scarletnx	bionic layer	bionic layer
+libm	expf	scarletnx	bionic layer	bionic layer
+libm	hypot	-	bionic layer	bionic layer
+libm	hypotf	-	bionic layer	bionic layer
+libm	ldexpf	scarletnx	bionic layer	bionic layer
+libm	ldexp	scarletnx	bionic layer	bionic layer
+libm	log10f	scarletnx	bionic layer	bionic layer
+libm	log10	scarletnx	bionic layer	bionic layer
+libm	log2f	scarletnx	bionic layer	bionic layer
+libm	logb	-	bionic layer	bionic layer
+libm	logf	scarletnx	bionic layer	bionic layer
+libm	modff	scarletnx	bionic layer	bionic layer
+libm	modf	scarletnx	bionic layer	bionic layer
+libm	nearbyintf	-	bionic layer	bionic layer
+libm	powf	scarletnx	bionic layer	bionic layer
+libm	scalbn	-	bionic layer	bionic layer
+libm	sincosf	scarletnx	bionic layer	bionic layer
+libm	sincos	scarletnx	bionic layer	bionic layer
+libm	sinh	scarletnx	bionic layer	bionic layer
+libm	tanf	scarletnx	bionic layer	bionic layer
+libm	tanhf	scarletnx	bionic layer	bionic layer
+libm	tanh	scarletnx	bionic layer	bionic layer
+libm	tan	scarletnx	bionic layer	bionic layer
+libm	trunc	scarletnx	bionic layer	bionic layer
+malloc	posix_memalign	scarletnx	bionic layer	bionic layer
+mediandk	AMediaCodec_configure	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaCodec_createDecoderByType	scarletnx	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaCodec_delete	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaCodec_dequeueInputBuffer	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaCodec_dequeueOutputBuffer	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaCodec_flush	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaCodec_getInputBuffer	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaCodec_getOutputBuffer	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaCodec_getOutputFormat	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaCodec_queueInputBuffer	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaCodec_releaseOutputBuffer	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaCodec_start	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaCodec_stop	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaExtractor_advance	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaExtractor_delete	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaExtractor_getSampleTime	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaExtractor_getSampleTrackIndex	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaExtractor_getTrackCount	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaExtractor_getTrackFormat	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaExtractor_new	scarletnx	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaExtractor_readSampleData	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaExtractor_seekTo	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaExtractor_selectTrack	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaExtractor_setDataSource	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaExtractor_setDataSourceFd	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaFormat_delete	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaFormat_getFloat	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaFormat_getInt32	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaFormat_getInt64	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaFormat_getString	-	M5 (media/audio/network)	M5 (media/audio/network)
+mediandk	AMediaFormat_setInt32	-	M5 (media/audio/network)	M5 (media/audio/network)
+network	accept	scarletnx	bionic layer	bionic layer
+network	bind	scarletnx	bionic layer	bionic layer
+network	connect	scarletnx	bionic layer	bionic layer
+network	getaddrinfo	scarletnx	bionic layer	bionic layer
+network	gethostbyaddr	scarletnx	M5 (media/audio/network)	M5 (media/audio/network)
+network	gethostbyname	scarletnx	bionic layer	bionic layer
+network	getifaddrs	-	bionic layer	bionic layer
+network	getpeername	scarletnx	bionic layer	bionic layer
+network	getsockname	scarletnx	bionic layer	bionic layer
+network	getsockopt	scarletnx	bionic layer	bionic layer
+network	if_nametoindex	-	bionic layer	bionic layer
+network	inet_addr	scarletnx	M5 (media/audio/network)	M5 (media/audio/network)
+network	inet_aton	scarletnx	M5 (media/audio/network)	M5 (media/audio/network)
+network	inet_ntop	scarletnx	M5 (media/audio/network)	M5 (media/audio/network)
+network	inet_pton	scarletnx	M5 (media/audio/network)	M5 (media/audio/network)
+network	listen	scarletnx	bionic layer	bionic layer
+network	poll	scarletnx	bionic layer	bionic layer
+network	recvfrom	scarletnx	bionic layer	bionic layer
+network	recvmsg	scarletnx	bionic layer	bionic layer
+network	recv	scarletnx	bionic layer	bionic layer
+network	select	scarletnx	bionic layer	bionic layer
+network	sendfile	scarletnx	bionic layer	bionic layer
+network	sendmsg	scarletnx	bionic layer	bionic layer
+network	send	scarletnx	bionic layer	bionic layer
+network	sendto	scarletnx	bionic layer	bionic layer
+network	setsockopt	scarletnx	bionic layer	bionic layer
+network	shutdown	scarletnx	bionic layer	bionic layer
+network	socketpair	scarletnx	bionic layer	bionic layer
+network	socket	scarletnx	bionic layer	bionic layer
+OpenSL ES	slCreateEngine	scarletnx	M5 (media/audio/network)	M5 (media/audio/network)
+other	alarm	-	bionic layer	bionic layer
+other	__assert2	scarletnx	bionic layer	bionic layer
+other	basename	scarletnx	bionic layer	bionic layer
+other	clock	scarletnx	bionic layer	bionic layer
+other	getegid	scarletnx	bionic layer	bionic layer
+other	gethostname	scarletnx	bionic layer	bionic layer
+other	getnameinfo	-	bionic layer	bionic layer
+other	getpwuid_r	-	bionic layer	bionic layer
+other	getpwuid	scarletnx	bionic layer	bionic layer
+other	__gnu_strerror_r	scarletnx	bionic layer	bionic layer
+other	inflateEnd	scarletnx	bionic layer	bionic layer
+other	inflateInit2_	scarletnx	bionic layer	bionic layer
+other	inflate	scarletnx	bionic layer	bionic layer
+other	link	scarletnx	bionic layer	bionic layer
+other	longjmp	scarletnx	bionic layer	bionic layer
+other	mremap	scarletnx	bionic layer	bionic layer
+other	nextafter	scarletnx	bionic layer	bionic layer
+other	process_vm_readv	-	bionic layer	bionic layer
+other	ptrace	scarletnx	bionic layer	bionic layer
+other	setbuf	-	bionic layer	bionic layer
+other	setjmp	scarletnx	bionic layer	bionic layer
+other	sigdelset	scarletnx	bionic layer	bionic layer
+other	sigfillset	scarletnx	bionic layer	bionic layer
+other	sigsuspend	scarletnx	bionic layer	bionic layer
+other	swprintf	-	bionic layer	bionic layer
+other	vasprintf	scarletnx	bionic layer	bionic layer
+other	vsprintf	scarletnx	bionic layer	bionic layer
+posix file/mem	access	scarletnx	bionic layer	bionic layer
+posix file/mem	chmod	scarletnx	bionic layer	bionic layer
+posix file/mem	closedir	scarletnx	bionic layer	bionic layer
+posix file/mem	closelog	-	bionic layer	bionic layer
+posix file/mem	close	scarletnx	bionic layer	bionic layer
+posix file/mem	dup2	scarletnx	bionic layer	bionic layer
+posix file/mem	dup	scarletnx	bionic layer	bionic layer
+posix file/mem	ioctl	scarletnx	bionic layer	bionic layer
+posix file/mem	lseek64	scarletnx	bionic layer	bionic layer
+posix file/mem	lseek	scarletnx	bionic layer	bionic layer
+posix file/mem	lstat	scarletnx	bionic layer	bionic layer
+posix file/mem	madvise	scarletnx	bionic layer	bionic layer
+posix file/mem	mkdir	scarletnx	bionic layer	bionic layer
+posix file/mem	mmap	scarletnx	bionic layer	bionic layer
+posix file/mem	mprotect	scarletnx	bionic layer	bionic layer
+posix file/mem	munmap	scarletnx	bionic layer	bionic layer
+posix file/mem	opendir	scarletnx	bionic layer	bionic layer
+posix file/mem	openlog	-	bionic layer	bionic layer
+posix file/mem	open	scarletnx	bionic layer	bionic layer
+posix file/mem	pipe	scarletnx	bionic layer	bionic layer
+posix file/mem	pread	scarletnx	bionic layer	bionic layer
+posix file/mem	pwrite	scarletnx	bionic layer	bionic layer
+posix file/mem	readdir	scarletnx	bionic layer	bionic layer
+posix file/mem	readlink	scarletnx	bionic layer	bionic layer
+posix file/mem	read	scarletnx	bionic layer	bionic layer
+posix file/mem	realpath	-	bionic layer	bionic layer
+posix file/mem	rmdir	scarletnx	bionic layer	bionic layer
+posix file/mem	statfs	-	bionic layer	bionic layer
+posix file/mem	stat	scarletnx	bionic layer	bionic layer
+posix file/mem	symlink	scarletnx	bionic layer	bionic layer
+posix file/mem	syscall	scarletnx	bionic layer	bionic layer
+posix file/mem	truncate	scarletnx	bionic layer	bionic layer
+posix file/mem	unlink	scarletnx	bionic layer	bionic layer
+posix file/mem	utimes	-	bionic layer	bionic layer
+posix file/mem	utime	scarletnx	bionic layer	bionic layer
+posix file/mem	write	scarletnx	bionic layer	bionic layer
+posix file/mem	writev	scarletnx	bionic layer	bionic layer
+process/signal/env	execl	scarletnx	bionic layer	bionic layer
+process/signal/env	_exit	scarletnx	bionic layer	bionic layer
+process/signal/env	exit	scarletnx	bionic layer	bionic layer
+process/signal/env	getauxval	-	bionic layer	bionic layer
+process/signal/env	getenv	scarletnx	bionic layer	bionic layer
+process/signal/env	geteuid	scarletnx	bionic layer	bionic layer
+process/signal/env	getpagesize	scarletnx	bionic layer	bionic layer
+process/signal/env	getpid	scarletnx	bionic layer	bionic layer
+process/signal/env	getpriority	scarletnx	bionic layer	bionic layer
+process/signal/env	gettid	scarletnx	bionic layer	bionic layer
+process/signal/env	getuid	scarletnx	bionic layer	bionic layer
+process/signal/env	kill	scarletnx	bionic layer	bionic layer
+process/signal/env	prctl	scarletnx	bionic layer	bionic layer
+process/signal/env	raise	scarletnx	bionic layer	bionic layer
+process/signal/env	setenv	scarletnx	bionic layer	bionic layer
+process/signal/env	setpriority	scarletnx	bionic layer	bionic layer
+process/signal/env	sigaction	scarletnx	bionic layer	bionic layer
+process/signal/env	sigaddset	scarletnx	bionic layer	bionic layer
+process/signal/env	sigaltstack	scarletnx	bionic layer	bionic layer
+process/signal/env	sigemptyset	scarletnx	bionic layer	bionic layer
+process/signal/env	signal	scarletnx	bionic layer	bionic layer
+process/signal/env	sysconf	scarletnx	bionic layer	bionic layer
+process/signal/env	syslog	scarletnx	bionic layer	bionic layer
+process/signal/env	__system_property_find	-	bionic layer	bionic layer
+process/signal/env	__system_property_get	scarletnx	bionic layer	bionic layer
+process/signal/env	__system_property_read	-	bionic layer	bionic layer
+process/signal/env	uname	scarletnx	bionic layer	bionic layer
+process/signal/env	unsetenv	scarletnx	bionic layer	bionic layer
+process/signal/env	waitpid	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_attr_destroy	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_attr_getstack	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_attr_init	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_attr_setdetachstate	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_attr_setschedparam	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_attr_setschedpolicy	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_attr_setstacksize	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_condattr_destroy	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_condattr_init	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_condattr_setclock	-	bionic layer	bionic layer
+pthread/sched	pthread_cond_broadcast	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_cond_destroy	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_cond_init	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_cond_signal	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_cond_timedwait	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_cond_wait	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_create	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_detach	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_equal	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_exit	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_getattr_np	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_getschedparam	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_getspecific	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_join	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_key_create	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_key_delete	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_kill	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_mutexattr_destroy	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_mutexattr_init	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_mutexattr_settype	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_mutex_destroy	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_mutex_init	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_mutex_lock	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_mutex_trylock	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_mutex_unlock	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_once	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_rwlock_init	-	bionic layer	bionic layer
+pthread/sched	pthread_rwlock_rdlock	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_rwlock_unlock	-	bionic layer	bionic layer
+pthread/sched	pthread_rwlock_wrlock	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_self	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_setname_np	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_setspecific	scarletnx	bionic layer	bionic layer
+pthread/sched	pthread_sigmask	scarletnx	bionic layer	bionic layer
+pthread/sched	sched_yield	scarletnx	bionic layer	bionic layer
+pthread/sched	sem_destroy	scarletnx	bionic layer	bionic layer
+pthread/sched	sem_getvalue	scarletnx	bionic layer	bionic layer
+pthread/sched	sem_init	scarletnx	bionic layer	bionic layer
+pthread/sched	sem_post	scarletnx	bionic layer	bionic layer
+pthread/sched	sem_timedwait	scarletnx	bionic layer	bionic layer
+pthread/sched	sem_trywait	scarletnx	bionic layer	bionic layer
+pthread/sched	sem_wait	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	clearerr	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fchmod	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fchown	-	bionic layer	bionic layer
+stdio(FILE*)	fclose	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fcntl	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fdopen	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	feof	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	ferror	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fflush	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fgetc	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fgets	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fileno	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	flock	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fmodf	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fmod	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fnmatch	-	bionic layer	bionic layer
+stdio(FILE*)	fopen	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fork	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fprintf	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fputc	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fputs	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fread	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	freeaddrinfo	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	freeifaddrs	-	bionic layer	bionic layer
+stdio(FILE*)	freelocale	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fscanf	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fseeko	-	bionic layer	bionic layer
+stdio(FILE*)	fseek	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fstat	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	fsync	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	ftello	-	bionic layer	bionic layer
+stdio(FILE*)	ftell	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	ftruncate	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	futimens	-	bionic layer	bionic layer
+stdio(FILE*)	fwrite	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	getcwd	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	printf	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	puts	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	remove	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	rename	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	rewind	-	bionic layer	bionic layer
+stdio(FILE*)	sscanf	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	vfprintf	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	vprintf	scarletnx	bionic layer	bionic layer
+stdio(FILE*)	vsscanf	scarletnx	bionic layer	bionic layer
+stdlib misc	bsearch	scarletnx	bionic layer	bionic layer
+stdlib misc	div	scarletnx	bionic layer	bionic layer
+stdlib misc	lrand48	scarletnx	bionic layer	bionic layer
+stdlib misc	rand	scarletnx	bionic layer	bionic layer
+stdlib misc	srand48	scarletnx	bionic layer	bionic layer
+stdlib misc	srand	scarletnx	bionic layer	bionic layer
+string/locale	atol	scarletnx	bionic layer	bionic layer
+string/locale	btowc	scarletnx	bionic layer	bionic layer
+string/locale	__ctype_get_mb_cur_max	scarletnx	bionic layer	bionic layer
+string/locale	isatty	scarletnx	bionic layer	bionic layer
+string/locale	islower	scarletnx	bionic layer	bionic layer
+string/locale	isspace	scarletnx	bionic layer	bionic layer
+string/locale	iswalpha_l	-	bionic layer	bionic layer
+string/locale	iswblank_l	-	bionic layer	bionic layer
+string/locale	iswcntrl_l	-	bionic layer	bionic layer
+string/locale	iswdigit_l	-	bionic layer	bionic layer
+string/locale	iswlower_l	-	bionic layer	bionic layer
+string/locale	iswprint_l	-	bionic layer	bionic layer
+string/locale	iswpunct_l	-	bionic layer	bionic layer
+string/locale	iswspace_l	-	bionic layer	bionic layer
+string/locale	iswupper_l	-	bionic layer	bionic layer
+string/locale	iswxdigit_l	-	bionic layer	bionic layer
+string/locale	isxdigit	scarletnx	bionic layer	bionic layer
+string/locale	localeconv	-	bionic layer	bionic layer
+string/locale	mbrlen	-	bionic layer	bionic layer
+string/locale	mbrtowc	scarletnx	bionic layer	bionic layer
+string/locale	mbsnrtowcs	-	bionic layer	bionic layer
+string/locale	mbsrtowcs	-	bionic layer	bionic layer
+string/locale	mbtowc	-	bionic layer	bionic layer
+string/locale	memalign	scarletnx	bionic layer	bionic layer
+string/locale	memrchr	scarletnx	bionic layer	bionic layer
+string/locale	newlocale	scarletnx	bionic layer	bionic layer
+string/locale	setlocale	scarletnx	bionic layer	bionic layer
+string/locale	strcasecmp	scarletnx	bionic layer	bionic layer
+string/locale	strcasestr	scarletnx	bionic layer	bionic layer
+string/locale	strcat	scarletnx	bionic layer	bionic layer
+string/locale	strcoll_l	-	bionic layer	bionic layer
+string/locale	strcspn	scarletnx	bionic layer	bionic layer
+string/locale	strerror_r	scarletnx	bionic layer	bionic layer
+string/locale	strerror	scarletnx	bionic layer	bionic layer
+string/locale	strlcpy	scarletnx	bionic layer	bionic layer
+string/locale	strncat	scarletnx	bionic layer	bionic layer
+string/locale	strndup	scarletnx	bionic layer	bionic layer
+string/locale	strnlen	scarletnx	bionic layer	bionic layer
+string/locale	strpbrk	scarletnx	bionic layer	bionic layer
+string/locale	strspn	scarletnx	bionic layer	bionic layer
+string/locale	strtod	scarletnx	bionic layer	bionic layer
+string/locale	strtof	scarletnx	bionic layer	bionic layer
+string/locale	strtok_r	scarletnx	bionic layer	bionic layer
+string/locale	strtold	-	bionic layer	bionic layer
+string/locale	strtold_l	-	bionic layer	bionic layer
+string/locale	strtoll_l	-	bionic layer	bionic layer
+string/locale	strtoll	scarletnx	bionic layer	bionic layer
+string/locale	strtoull_l	-	bionic layer	bionic layer
+string/locale	strtoull	scarletnx	bionic layer	bionic layer
+string/locale	strxfrm_l	-	bionic layer	bionic layer
+string/locale	towlower_l	-	bionic layer	bionic layer
+string/locale	towlower	scarletnx	bionic layer	bionic layer
+string/locale	towupper_l	-	bionic layer	bionic layer
+string/locale	uselocale	scarletnx	bionic layer	bionic layer
+string/locale	wcrtomb	scarletnx	bionic layer	bionic layer
+string/locale	wcscoll_l	-	bionic layer	bionic layer
+string/locale	wcslen	scarletnx	bionic layer	bionic layer
+string/locale	wcsnrtombs	-	bionic layer	bionic layer
+string/locale	wcstod	-	bionic layer	bionic layer
+string/locale	wcstof	-	bionic layer	bionic layer
+string/locale	wcstol	-	bionic layer	bionic layer
+string/locale	wcstold	-	bionic layer	bionic layer
+string/locale	wcstoll	-	bionic layer	bionic layer
+string/locale	wcstoul	-	bionic layer	bionic layer
+string/locale	wcstoull	-	bionic layer	bionic layer
+string/locale	wcsxfrm_l	-	bionic layer	bionic layer
+string/locale	wctob	scarletnx	bionic layer	bionic layer
+string/locale	wmemchr	scarletnx	bionic layer	bionic layer
+string/locale	wmemcmp	scarletnx	bionic layer	bionic layer
+time	clock_getres	scarletnx	bionic layer	bionic layer
+time	clock_gettime	scarletnx	bionic layer	bionic layer
+time	clock_nanosleep	scarletnx	bionic layer	bionic layer
+time	difftime	scarletnx	bionic layer	bionic layer
+time	gettimeofday	scarletnx	bionic layer	bionic layer
+time	gmtime_r	scarletnx	bionic layer	bionic layer
+time	gmtime	scarletnx	bionic layer	bionic layer
+time	localtime_r	scarletnx	bionic layer	bionic layer
+time	localtime	scarletnx	bionic layer	bionic layer
+time	mktime	scarletnx	bionic layer	bionic layer
+time	nanosleep	scarletnx	bionic layer	bionic layer
+time	sleep	scarletnx	bionic layer	bionic layer
+time	strftime_l	-	bionic layer	bionic layer
+time	strftime	scarletnx	bionic layer	bionic layer
+time	timer_create	-	bionic layer	bionic layer
+time	timer_settime	-	bionic layer	bionic layer
+time	time	scarletnx	bionic layer	bionic layer
+time	usleep	scarletnx	bionic layer	bionic layer
