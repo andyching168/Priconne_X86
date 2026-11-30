@@ -121,8 +121,29 @@ static bool host_path_flat(const char* guest, char* out, size_t size) {
     return n > 0 && (size_t)n < size;
 }
 
+__thread int t_bionic_prof_dir;
+
+static int prof_dir_of(const char* host) {
+    const char* f = strstr(host, "/files/");
+    if (!f) return BPROF_DIR_OTHER;
+    f += 7;
+    if (!strncmp(f, "manifest/", 9)) return BPROF_DIR_MANIFEST;
+    if (f[0] && f[1] == '/') {
+        switch (f[0]) {
+        case 'a': return BPROF_DIR_A;
+        case 'v': return BPROF_DIR_V;
+        case 's': return BPROF_DIR_S;
+        case 'b': return BPROF_DIR_B;
+        case 'm': return BPROF_DIR_M;
+        }
+    }
+    return BPROF_DIR_OTHER;
+}
+
 bool bionic_host_path(const char* guest, char* out, size_t size) {
-    return host_path_flat(guest, out, size) && shard_rewrite(out, size);
+    bool ok = host_path_flat(guest, out, size) && shard_rewrite(out, size);
+    if (g_bionic_prof) t_bionic_prof_dir = ok ? prof_dir_of(out) : BPROF_DIR_OTHER;
+    return ok;
 }
 
 static void mkdirs(const char* host_dir) {
@@ -500,6 +521,7 @@ void bionic_db_flush_all(void) {
 }
 
 static int b_open(const char* path, int flags, int mode) {
+    uint64_t pt0 = BPROF_T0();
     char host[512];
     if (!open_path(path, host, sizeof host)) return berr(L_ENOENT);
     if (flags & LO_DIRECTORY) {
@@ -522,6 +544,8 @@ static int b_open(const char* path, int flags, int mode) {
             mutexUnlock(&g_db_lock);
         }
     }
+    BPROF_FS(BPROF_OPEN, pt0, 0);
+    BPROF_DIR(0, pt0);
     return fd >= 0 ? fd : berr_host(errno);
 }
 static int b___open_2(const char* path, int flags) { return b_open(path, flags, 0); }
@@ -598,7 +622,9 @@ static ssize_t b_read(int fd, void* buf, size_t n) {
         bionic_net_note_rx(fd, r, armTicksToNs(armGetSystemTick() - t0));
         return r >= 0 ? r : berr_host(e);
     }
+    uint64_t pt0 = BPROF_T0();
     ssize_t r = read(fd, buf, n);
+    BPROF_FS(BPROF_READ, pt0, r);
     if (r > 0) __atomic_fetch_add(&g_bionic_fs_reads, (uint64_t)r, __ATOMIC_RELAXED);
     return r >= 0 ? r : berr_host(errno);
 }
@@ -617,7 +643,9 @@ static ssize_t b_write(int fd, const void* buf, size_t n) {
         }
         mutexUnlock(&g_db_lock);
     }
+    uint64_t pt0 = BPROF_T0();
     ssize_t r = write(fd, buf, n);
+    if (!bionic_net_is_socket(fd)) BPROF_FS(BPROF_WRITE, pt0, r);
     if (bionic_net_is_socket(fd)) bionic_net_note_tx(fd, r);
     else {
         g_bionic_wstats.write_calls++;
@@ -660,11 +688,13 @@ static ssize_t b_pread(int fd, void* buf, size_t n, long off) {
         }
         mutexUnlock(&g_db_lock);
     }
+    uint64_t pt0 = BPROF_T0();
     off_t cur = lseek(fd, 0, SEEK_CUR);
     if (cur < 0 || lseek(fd, off, SEEK_SET) < 0) return berr_host(errno);
     ssize_t r = read(fd, buf, n);
     int e = errno;
     lseek(fd, cur, SEEK_SET);
+    BPROF_FS(BPROF_READ, pt0, r);
     if (r > 0) __atomic_fetch_add(&g_bionic_fs_reads, (uint64_t)r, __ATOMIC_RELAXED);
     return r >= 0 ? r : berr_host(e);
 }
@@ -891,7 +921,15 @@ static void fill_db_bstat(const DbCacheFile* f, BStat* out) {
     out->st_blocks = (out->st_size + 511) / 512;
 }
 
+static int b_stat_inner(const char* path, BStat* out);
 static int b_stat(const char* path, BStat* out) {
+    uint64_t pt0 = BPROF_T0();
+    int r = b_stat_inner(path, out);
+    BPROF_FS(BPROF_STAT, pt0, 0);
+    BPROF_DIR(1, pt0);
+    return r;
+}
+static int b_stat_inner(const char* path, BStat* out) {
     char host[512];
     struct stat st;
     if (!open_path(path, host, sizeof host)) return berr(L_ENOENT);
@@ -1103,7 +1141,14 @@ typedef struct {
 
 enum { DT_DIR_ = 4, DT_REG_ = 8 };
 
+static BDir* b_opendir_inner(const char* path);
 static BDir* b_opendir(const char* path) {
+    uint64_t pt0 = BPROF_T0();
+    BDir* bd = b_opendir_inner(path);
+    BPROF_FS(BPROF_OPENDIR, pt0, 0);
+    return bd;
+}
+static BDir* b_opendir_inner(const char* path) {
     BDir* bd = calloc(1, sizeof *bd);
     if (!bd || !bionic_host_path(path, bd->host, sizeof bd->host)) {
         free(bd);
@@ -1137,7 +1182,14 @@ static struct dirent* dir_next(BDir* bd) {
         bd->d = opendir(bd->cur); // a missing shard reads as empty
     }
 }
+static BDirent* b_readdir_inner(BDir* bd);
 static BDirent* b_readdir(BDir* bd) {
+    uint64_t pt0 = BPROF_T0();
+    BDirent* e = b_readdir_inner(bd);
+    BPROF_FS(BPROF_READDIR, pt0, 0);
+    return e;
+}
+static BDirent* b_readdir_inner(BDir* bd) {
     struct dirent* e = dir_next(bd);
     if (!e) return NULL;
     memset(&bd->ent, 0, sizeof bd->ent);

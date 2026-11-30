@@ -17,6 +17,9 @@
 static __thread BThread* t_self;
 static BThread* g_threads;      // every record
 static Mutex g_threads_lock;
+// b_prof.c walks the list under the lock, but only when it is free: it never waits on a thread it may have paused
+BThread* bthread_list_trylock(void) { return mutexTryLock(&g_threads_lock) ? g_threads : (BThread*)1; }
+void bthread_list_unlock(void) { mutexUnlock(&g_threads_lock); }
 static int g_next_tid = 4243;    // the main thread is the process (bionic: its tid is the pid)
 static int g_next_core;
 // the guest's threads: the priority the kernel rotates every 10 ms on cores 0-2 (bionic_internal.h)
@@ -605,6 +608,19 @@ static void start_sig_pool(void) {
     mutexUnlock(&g_sig_pool_lock);
 }
 
+// world-stop time for b_prof.c: from the first thread paused to the last one resumed
+static int g_paused_now;
+static uint64_t g_stw_start;
+static void stw_paused(void) {
+    if (__atomic_fetch_add(&g_paused_now, 1, __ATOMIC_ACQ_REL) == 0) g_stw_start = armGetSystemTick();
+}
+static void stw_resumed(void) {
+    if (__atomic_sub_fetch(&g_paused_now, 1, __ATOMIC_ACQ_REL) == 0 && g_bionic_prof) {
+        __atomic_add_fetch(&g_bionic_prof_stw_count, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&g_bionic_prof_stw_ns, armTicksToNs(armGetSystemTick() - g_stw_start), __ATOMIC_RELAXED);
+    }
+}
+
 static SigHelperJob* alloc_sig_job(void) {
     mutexLock(&g_sig_pool_lock);
     for (int i = 0; i < SIG_POOL_MAX; i++) {
@@ -658,6 +674,7 @@ static void sig_helper_entry(void* raw) {
         // One-shot signal (handler didn't call sigsuspend): resume target directly
         t->sig_paused = false;
         svcSetThreadActivity(t->nx_handle, ThreadActivity_Runnable);
+        stw_resumed();
     }
     condvarWakeAll(&t->sig_cv);
     mutexUnlock(&t->sig_lock);
@@ -689,6 +706,7 @@ static int b_pthread_kill(BThread* t, int sig) {
         t->sig_wake_sig = 0;
         t->sig_helper_done = false;
         svcSetThreadActivity(t->nx_handle, ThreadActivity_Runnable);
+        stw_resumed();
         mutexUnlock(&t->sig_lock);
         return 0;
     }
@@ -711,6 +729,7 @@ static int b_pthread_kill(BThread* t, int sig) {
         return L_EAGAIN;
     }
     Result rc = svcSetThreadActivity(t->nx_handle, ThreadActivity_Paused);
+    if (R_SUCCEEDED(rc)) stw_paused();
     if (R_FAILED(rc)) {
         mutexLock(&g_sig_pool_lock);
         job->state = 0;

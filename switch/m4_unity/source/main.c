@@ -16,6 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "apk_zip.h"
 #include "bionic.h"
@@ -32,6 +34,66 @@ void bionic_net_diag_report(void);
 
 #define APP_DIR "/switch/priconne"
 #define LOG_DIR "/switch/m4_unity"
+
+// ---- crash report: libnx calls this on a CPU exception in any thread (data abort, undefined instruction, ...) ----
+// One report to nxlink and LOG_DIR/crash.txt: the exception, pc/lr/far with the module they fall in, and the
+// frame-pointer chain. Every read of the faulting thread's stack is checked with svcQueryMemory first.
+_Alignas(16) u8 __nx_exception_stack[0x8000];
+u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
+
+static void crash_addr(char* buf, size_t n, uint64_t a) {
+    SoModule* m = a ? so_containing((const void*)(uintptr_t)a) : NULL;
+    MemoryInfo mi;
+    u32 pi;
+    if (m) snprintf(buf, n, "%s+0x%llx", so_name(m), (unsigned long long)(a - so_info(m)->base));
+    else if (R_SUCCEEDED(svcQueryMemory(&mi, &pi, (u64)(uintptr_t)crash_addr)) && a >= mi.addr && a < mi.addr + mi.size)
+        snprintf(buf, n, "nro+0x%llx", (unsigned long long)(a - mi.addr));
+    else snprintf(buf, n, "0x%llx", (unsigned long long)a);
+}
+
+static bool crash_readable(uint64_t a) {
+    MemoryInfo mi;
+    u32 pi;
+    return a && !(a & 7) && R_SUCCEEDED(svcQueryMemory(&mi, &pi, a)) && (mi.perm & Perm_R) && a >= mi.addr &&
+           mi.addr + mi.size - a >= 16;
+}
+
+void __libnx_exception_handler(ThreadExceptionDump* ctx) {
+    static char out[4096];
+    char a[160];
+    int o = 0;
+    o += snprintf(out + o, sizeof out - o, "\n*** m4 CRASH: exception %u, esr 0x%x, thread %p\n", ctx->error_desc,
+                  ctx->esr, (void*)(uintptr_t)threadGetCurHandle());
+    crash_addr(a, sizeof a, ctx->pc.x);
+    o += snprintf(out + o, sizeof out - o, "  pc  %s\n", a);
+    crash_addr(a, sizeof a, ctx->lr.x);
+    o += snprintf(out + o, sizeof out - o, "  lr  %s\n", a);
+    o += snprintf(out + o, sizeof out - o, "  far 0x%llx  sp 0x%llx  fp 0x%llx\n", (unsigned long long)ctx->far.x,
+                  (unsigned long long)ctx->sp.x, (unsigned long long)ctx->fp.x);
+    for (int i = 0; i < 29 && o < (int)sizeof out - 64; i++)
+        o += snprintf(out + o, sizeof out - o, "  x%-2d 0x%016llx%s", i, (unsigned long long)ctx->cpu_gprs[i].x,
+                      i % 4 == 3 ? "\n" : "");
+    o += snprintf(out + o, sizeof out - o, "\n  backtrace:\n");
+    uint64_t fp = ctx->fp.x;
+    for (int i = 0; i < 24 && crash_readable(fp) && o < (int)sizeof out - 200; i++) {
+        uint64_t next = ((uint64_t*)(uintptr_t)fp)[0], ret = ((uint64_t*)(uintptr_t)fp)[1];
+        crash_addr(a, sizeof a, ret);
+        o += snprintf(out + o, sizeof out - o, "    %s\n", a);
+        if (next <= fp) break;
+        fp = next;
+    }
+    write(1, out, (size_t)o);
+    int fd = open(LOG_DIR "/crash.txt", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        write(fd, out, (size_t)o);
+        fsync(fd);
+        close(fd);
+    }
+}
+
+// bionic/b_prof.c
+void bionic_prof_start(const char* flag_path, bool force);
+void bionic_prof_frame(uint64_t render_ns);
 #define LIB_DIR "/switch/m1_loader/libs"
 #define APK_PATH APP_DIR "/base.apk"
 
@@ -288,6 +350,10 @@ int main(int argc, char** argv) {
     hidInitializeTouchScreen();
 
     LOG("m4_unity (Priconne_X86 M4), nxlink %s\n", nxlink >= 0 ? "on" : "off");
+    // sampling profiler + per-second counters (bionic/b_prof.c), when the flag file exists
+    bool prof_arg = false; // nxlink --args --prof
+    for (int i = 1; i < argc; i++) prof_arg |= !strcmp(argv[i], "--prof");
+    bionic_prof_start(LOG_DIR "/prof", prof_arg);
     u64 total = 0, used = 0;
     svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
     svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
@@ -464,7 +530,9 @@ extern uint64_t g_bionic_fs_reads;
 extern uint64_t g_bionic_fs_writes;
 extern uint64_t g_bionic_net_rx;
 
+        uint64_t render_t0 = armGetSystemTick();
         bool ok = jni_fake_unity_render_frame();
+        bionic_prof_frame(armTicksToNs(armGetSystemTick() - render_t0));
         frame++;
         bionic_net_diag_report();
         if (frame == 1 || frame == 10 || frame % 60 == 0) {

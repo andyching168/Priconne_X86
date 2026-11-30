@@ -33,7 +33,7 @@ GUEST_CFLAGS := --target=aarch64-linux-android29 -ffreestanding -O2 -fPIC -fstac
                 -I../jni_fake_nx -Wl,-z,max-page-size=16384 -Wl,--hash-style=gnu -Wl,-z,now \
                 -Wl,-soname,libjni_guest.so
 
-BIONIC := so_loader.c bionic_tls.c b_errno.c b_thread.c b_stdio.c b_fs.c b_time.c b_mem.c b_dl.c b_misc.c b_net.c b_table.c
+BIONIC := so_loader.c bionic_tls.c b_errno.c b_thread.c b_stdio.c b_fs.c b_time.c b_mem.c b_dl.c b_misc.c b_net.c b_table.c b_prof.c
 OBJS   := $(BUILD)/main.o $(BIONIC:%.c=$(BUILD)/bionic_%.o) $(BUILD)/libjni_guest_so.o $(JNI_FAKE_NX_OBJS)
 
 .PHONY: all clean

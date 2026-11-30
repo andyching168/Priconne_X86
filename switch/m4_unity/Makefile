@@ -33,7 +33,7 @@ LIBS   := $(JNI_FAKE_NX_LIBS) $(LIBS)
 include ../libandroid_nx/libandroid_nx.mk
 CFLAGS += $(LIBANDROID_NX_CFLAGS)
 
-BIONIC := so_loader.c bionic_tls.c b_errno.c b_thread.c b_stdio.c b_fs.c b_time.c b_mem.c b_dl.c b_misc.c b_net.c b_table.c
+BIONIC := so_loader.c bionic_tls.c b_errno.c b_thread.c b_stdio.c b_fs.c b_time.c b_mem.c b_dl.c b_misc.c b_net.c b_table.c b_prof.c
 OBJS   := $(BUILD)/main.o $(BUILD)/sles_stub.o $(BUILD)/mediacodec_nx.o $(BUILD)/jni_invoke_a64.o $(BUILD)/jni_invoke_a64_s.o \
           $(BIONIC:%.c=$(BUILD)/bionic_%.o) \
           $(GLES_NX_OBJS) $(JNI_FAKE_NX_OBJS) $(LIBANDROID_NX_OBJS)

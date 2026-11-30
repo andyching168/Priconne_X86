@@ -108,3 +108,38 @@ extern const SoSymbol b_stub_symbols[];
 // the FILE* the guest holds for its standard streams (b_stdio.c), turned into the host's
 #include <stdio.h>
 FILE* bfile(FILE* guest);
+
+// ---- profiling (b_prof.c): off unless the flag file exists at startup ----
+typedef struct {
+    uint64_t calls, ns, bytes;
+} BionicProfCounter;
+enum { BPROF_OPEN, BPROF_STAT, BPROF_READ, BPROF_OPENDIR, BPROF_READDIR, BPROF_WRITE, BPROF_FS_KINDS };
+extern bool g_bionic_prof;
+extern BionicProfCounter g_bionic_prof_fs[BPROF_FS_KINDS];
+extern uint64_t g_bionic_prof_stw_count, g_bionic_prof_stw_ns;
+// open/stat time by the folder under files/ they name (bionic_host_path classifies; b_open/b_stat add)
+enum { BPROF_DIR_A, BPROF_DIR_V, BPROF_DIR_S, BPROF_DIR_B, BPROF_DIR_M, BPROF_DIR_MANIFEST, BPROF_DIR_OTHER, BPROF_DIRS };
+extern BionicProfCounter g_bionic_prof_dir[2][BPROF_DIRS]; // [0] open, [1] stat
+extern __thread int t_bionic_prof_dir;
+#define BPROF_DIR(which, t0)                                                                                 \
+    do {                                                                                                     \
+        if (g_bionic_prof) {                                                                                 \
+            BionicProfCounter* c_ = &g_bionic_prof_dir[which][t_bionic_prof_dir];                           \
+            __atomic_add_fetch(&c_->calls, 1, __ATOMIC_RELAXED);                                             \
+            __atomic_add_fetch(&c_->ns, armTicksToNs(armGetSystemTick() - (t0)), __ATOMIC_RELAXED);         \
+        }                                                                                                    \
+    } while (0)
+BThread* bthread_list_trylock(void); // (BThread*)1 when the lock is busy; else the head, locked
+void bthread_list_unlock(void);
+// time a host filesystem call: t0 = BPROF_T0(); ...; BPROF_FS(BPROF_READ, t0, bytes);
+#define BPROF_T0() (g_bionic_prof ? armGetSystemTick() : 0)
+#define BPROF_FS(kind, t0, nbytes)                                                                         \
+    do {                                                                                                   \
+        if (g_bionic_prof) {                                                                               \
+            __atomic_add_fetch(&g_bionic_prof_fs[kind].calls, 1, __ATOMIC_RELAXED);                        \
+            __atomic_add_fetch(&g_bionic_prof_fs[kind].ns, armTicksToNs(armGetSystemTick() - (t0)),      \
+                               __ATOMIC_RELAXED);                                                          \
+            if ((int64_t)(nbytes) > 0)                                                                     \
+                __atomic_add_fetch(&g_bionic_prof_fs[kind].bytes, (uint64_t)(nbytes), __ATOMIC_RELAXED);   \
+        }                                                                                                  \
+    } while (0)
