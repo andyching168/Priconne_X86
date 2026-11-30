@@ -123,6 +123,7 @@ static int b_remove(const char* path) {
 static int b_rename(const char* a, const char* b) {
     char ha[512], hb[512];
     if (!bionic_host_path(a, ha, sizeof ha) || !bionic_host_path(b, hb, sizeof hb)) return berr(L_ENOENT);
+    bionic_db_on_rename(ha, hb);
     remove(hb); // POSIX rename replaces the target; FAT's doesn't
     return rename(ha, hb) == 0 ? 0 : berr_host(errno);
 }

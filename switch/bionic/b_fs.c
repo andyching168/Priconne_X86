@@ -254,6 +254,192 @@ static uint64_t path_ino(const char* s) {
     return h ? h : 1ull;
 }
 
+// ---- RAM-backed SQLite (.db / .mdb / -journal) cache ----
+// Horizon's sdmc: has no OS page cache, so SQLite's 4 KiB random pread/pwrite calls hit SD IPC
+// every time (taking 20+ minutes to index manifest.db). Cache .db/.mdb files in RAM and flush
+// sequentially on close / periodic fsync / exit.
+#define DB_CACHE_MAX 16
+typedef struct {
+    bool     used;
+    char     host[512];
+    uint8_t* data;
+    size_t   size;
+    size_t   cap;
+    int      open_refs;
+    bool     dirty;
+    uint64_t last_flush_ns;
+} DbCacheFile;
+
+typedef struct {
+    DbCacheFile* f;
+    off_t        pos;
+    bool         writable;
+} DbFd;
+
+static Mutex       g_db_lock;
+static DbCacheFile g_db_files[DB_CACHE_MAX];
+static DbFd        g_db_fds[1024];
+
+static bool ends_with(const char* s, const char* suf) {
+    size_t sl = strlen(s), sufl = strlen(suf);
+    return sl >= sufl && strcmp(s + sl - sufl, suf) == 0;
+}
+
+static bool is_journal_path(const char* host) {
+    return ends_with(host, "-journal") || ends_with(host, "-wal") || ends_with(host, "-shm");
+}
+
+static bool is_cached_db_path(const char* host) {
+    if (!host || strncmp(host, "sdmc:", 5) != 0) return false;
+    return ends_with(host, ".db") || ends_with(host, ".mdb") ||
+           ends_with(host, ".sqlite") || ends_with(host, ".sqlite3") ||
+           ends_with(host, ".db-journal") || ends_with(host, ".mdb-journal") ||
+           ends_with(host, ".db-wal") || ends_with(host, ".mdb-wal") ||
+           ends_with(host, ".db-shm") || ends_with(host, ".mdb-shm");
+}
+
+static const char* base_tail(const char* p) {
+    if (!p) return "";
+    size_t l = strlen(p);
+    return l > 80 ? p + l - 80 : p;
+}
+
+static bool db_ensure_cap(DbCacheFile* f, size_t need) {
+    if (need <= f->cap) return true;
+    size_t ncap = f->cap ? f->cap * 2 : 65536;
+    while (ncap < need) ncap *= 2;
+    uint8_t* nd = (uint8_t*)realloc(f->data, ncap);
+    if (!nd) return false;
+    f->data = nd;
+    f->cap = ncap;
+    return true;
+}
+
+static void db_flush_locked(DbCacheFile* f) {
+    if (!f || !f->used || !f->dirty) return;
+    // Skip flushing temporary -journal files if empty
+    FILE* fp = fopen(f->host, "wb");
+    if (fp) {
+        if (f->size > 0 && f->data) fwrite(f->data, 1, f->size, fp);
+        fclose(fp);
+        f->dirty = false;
+        f->last_flush_ns = armTicksToNs(armGetSystemTick());
+    }
+}
+
+static DbCacheFile* db_find_locked(const char* host) {
+    for (int i = 0; i < DB_CACHE_MAX; i++) {
+        if (g_db_files[i].used && strcmp(g_db_files[i].host, host) == 0) return &g_db_files[i];
+    }
+    return NULL;
+}
+
+static DbCacheFile* db_get_or_load_locked(const char* host, int real_fd, bool trunc) {
+    DbCacheFile* f = db_find_locked(host);
+    if (f) {
+        if (trunc) {
+            f->size = 0;
+            f->dirty = true;
+        }
+        return f;
+    }
+    int slot = -1;
+    for (int i = 0; i < DB_CACHE_MAX; i++) {
+        if (!g_db_files[i].used) { slot = i; break; }
+    }
+    if (slot < 0) {
+        // Evict an unused (open_refs == 0) entry
+        for (int i = 0; i < DB_CACHE_MAX; i++) {
+            if (g_db_files[i].open_refs == 0) {
+                db_flush_locked(&g_db_files[i]);
+                free(g_db_files[i].data);
+                memset(&g_db_files[i], 0, sizeof g_db_files[i]);
+                slot = i;
+                break;
+            }
+        }
+    }
+    if (slot < 0) return NULL;
+    f = &g_db_files[slot];
+    memset(f, 0, sizeof *f);
+    f->used = true;
+    snprintf(f->host, sizeof f->host, "%s", host);
+
+    if (!trunc) {
+        struct stat st;
+        if (fstat(real_fd, &st) == 0 && st.st_size > 0) {
+            size_t sz = (size_t)st.st_size;
+            if (db_ensure_cap(f, sz)) {
+                lseek(real_fd, 0, SEEK_SET);
+                size_t got = 0;
+                while (got < sz) {
+                    ssize_t r = read(real_fd, f->data + got, sz - got);
+                    if (r <= 0) break;
+                    got += (size_t)r;
+                }
+                f->size = got;
+                lseek(real_fd, 0, SEEK_SET);
+            }
+        }
+    } else {
+        f->dirty = true;
+    }
+    if (!is_journal_path(host)) {
+        printf("bionic-db: cached %s (%zu bytes)\n", base_tail(host), f->size);
+        fflush(stdout);
+    }
+    return f;
+}
+
+void bionic_db_on_rename(const char* old_host, const char* new_host) {
+    mutexLock(&g_db_lock);
+    DbCacheFile* fn = db_find_locked(new_host);
+    if (fn && fn->open_refs == 0) {
+        free(fn->data);
+        memset(fn, 0, sizeof *fn);
+    }
+    DbCacheFile* fo = db_find_locked(old_host);
+    if (fo) {
+        db_flush_locked(fo);
+        if (fo->open_refs == 0) {
+            free(fo->data);
+            memset(fo, 0, sizeof *fo);
+        } else {
+            snprintf(fo->host, sizeof fo->host, "%s", new_host);
+        }
+    }
+    mutexUnlock(&g_db_lock);
+}
+
+bool bionic_db_read_at(int fd, void* dst, size_t len, off_t off, size_t* out_read) {
+    if (fd < 0 || fd >= 1024) return false;
+    mutexLock(&g_db_lock);
+    DbCacheFile* f = g_db_fds[fd].f;
+    if (!f) {
+        mutexUnlock(&g_db_lock);
+        return false;
+    }
+    size_t got = 0;
+    if (off >= 0 && (size_t)off < f->size) {
+        got = f->size - (size_t)off;
+        if (got > len) got = len;
+        memcpy(dst, f->data + off, got);
+    }
+    if (out_read) *out_read = got;
+    mutexUnlock(&g_db_lock);
+    return true;
+}
+
+void bionic_db_flush_all(void) {
+    mutexLock(&g_db_lock);
+    for (int i = 0; i < DB_CACHE_MAX; i++) {
+        if (g_db_files[i].used && g_db_files[i].dirty) {
+            db_flush_locked(&g_db_files[i]);
+        }
+    }
+    mutexUnlock(&g_db_lock);
+}
+
 static int b_open(const char* path, int flags, int mode) {
     char host[512];
     if (!open_path(path, host, sizeof host)) return berr(L_ENOENT);
@@ -263,7 +449,20 @@ static int b_open(const char* path, int flags, int mode) {
         if (!S_ISDIR(st.st_mode)) return berr(L_ENOTDIR);
     }
     int fd = open(host, flags_to_host(flags), mode);
-    if (fd >= 0 && fd < 1024) g_fd_ino[fd] = path_ino(host);
+    if (fd >= 0 && fd < 1024) {
+        g_fd_ino[fd] = path_ino(host);
+        if (is_cached_db_path(host)) {
+            mutexLock(&g_db_lock);
+            DbCacheFile* f = db_get_or_load_locked(host, fd, (flags & LO_TRUNC) != 0);
+            if (f) {
+                f->open_refs++;
+                g_db_fds[fd].f = f;
+                g_db_fds[fd].pos = (flags & LO_APPEND) ? (off_t)f->size : 0;
+                g_db_fds[fd].writable = (flags & (LO_WRONLY | LO_RDWR)) != 0;
+            }
+            mutexUnlock(&g_db_lock);
+        }
+    }
     return fd >= 0 ? fd : berr_host(errno);
 }
 static int b___open_2(const char* path, int flags) { return b_open(path, flags, 0); }
@@ -273,25 +472,118 @@ static int b_openat(int dirfd, const char* path, int flags, int mode) {
 }
 static int b_creat(const char* path, int mode) { return b_open(path, LO_WRONLY | LO_CREAT | LO_TRUNC, mode); }
 
-static int b_close(int fd) { return close(fd) == 0 ? 0 : berr_host(errno); }
+static int b_close(int fd) {
+    if (fd >= 0 && fd < 1024) {
+        mutexLock(&g_db_lock);
+        DbCacheFile* f = g_db_fds[fd].f;
+        bool was_writable = g_db_fds[fd].writable;
+        if (f) {
+            g_db_fds[fd].f = NULL;
+            g_db_fds[fd].pos = 0;
+            g_db_fds[fd].writable = false;
+            if (f->open_refs > 0) f->open_refs--;
+            if (was_writable && f->dirty && f->open_refs == 0 && !is_journal_path(f->host)) {
+                db_flush_locked(f);
+            }
+        }
+        mutexUnlock(&g_db_lock);
+    }
+    return close(fd) == 0 ? 0 : berr_host(errno);
+}
 uint64_t g_bionic_fs_writes = 0;
 uint64_t g_bionic_fs_reads = 0;
 
+static ssize_t db_pread_locked(DbCacheFile* f, void* buf, size_t n, off_t off) {
+    if (off < 0) return -1;
+    if ((size_t)off >= f->size || n == 0) return 0;
+    size_t avail = f->size - (size_t)off;
+    size_t got = n < avail ? n : avail;
+    memcpy(buf, f->data + off, got);
+    return (ssize_t)got;
+}
+
+static ssize_t db_pwrite_locked(DbCacheFile* f, const void* buf, size_t n, off_t off) {
+    if (off < 0) return -1;
+    if (n == 0) return 0;
+    size_t end = (size_t)off + n;
+    if (!db_ensure_cap(f, end)) return -1;
+    if ((size_t)off > f->size) memset(f->data + f->size, 0, (size_t)off - f->size);
+    memcpy(f->data + off, buf, n);
+    if (end > f->size) f->size = end;
+    f->dirty = true;
+    return (ssize_t)n;
+}
+
 static ssize_t b_read(int fd, void* buf, size_t n) {
+    if (fd >= 0 && fd < 1024 && g_db_fds[fd].f) {
+        mutexLock(&g_db_lock);
+        DbCacheFile* f = g_db_fds[fd].f;
+        if (f) {
+            ssize_t r = db_pread_locked(f, buf, n, g_db_fds[fd].pos);
+            if (r > 0) {
+                g_db_fds[fd].pos += r;
+                __atomic_fetch_add(&g_bionic_fs_reads, (uint64_t)r, __ATOMIC_RELAXED);
+            }
+            mutexUnlock(&g_db_lock);
+            return r >= 0 ? r : berr(L_EINVAL);
+        }
+        mutexUnlock(&g_db_lock);
+    }
     ssize_t r = read(fd, buf, n);
     if (r > 0) __atomic_fetch_add(&g_bionic_fs_reads, (uint64_t)r, __ATOMIC_RELAXED);
     return r >= 0 ? r : berr_host(errno);
 }
 static ssize_t b_write(int fd, const void* buf, size_t n) {
+    if (fd >= 0 && fd < 1024 && g_db_fds[fd].f) {
+        mutexLock(&g_db_lock);
+        DbCacheFile* f = g_db_fds[fd].f;
+        if (f) {
+            ssize_t r = db_pwrite_locked(f, buf, n, g_db_fds[fd].pos);
+            if (r > 0) {
+                g_db_fds[fd].pos += r;
+                __atomic_fetch_add(&g_bionic_fs_writes, (uint64_t)r, __ATOMIC_RELAXED);
+            }
+            mutexUnlock(&g_db_lock);
+            return r >= 0 ? r : berr(L_ENOMEM);
+        }
+        mutexUnlock(&g_db_lock);
+    }
     ssize_t r = write(fd, buf, n);
     if (r > 0) __atomic_fetch_add(&g_bionic_fs_writes, (uint64_t)r, __ATOMIC_RELAXED);
     return r >= 0 ? r : berr_host(errno);
 }
 static long b_lseek(int fd, long off, int whence) {
+    if (fd >= 0 && fd < 1024 && g_db_fds[fd].f) {
+        mutexLock(&g_db_lock);
+        DbCacheFile* f = g_db_fds[fd].f;
+        if (f) {
+            off_t base = (whence == SEEK_CUR) ? g_db_fds[fd].pos : (whence == SEEK_END) ? (off_t)f->size : 0;
+            off_t np = base + (off_t)off;
+            if (np < 0) {
+                mutexUnlock(&g_db_lock);
+                return berr(L_EINVAL);
+            }
+            g_db_fds[fd].pos = np;
+            mutexUnlock(&g_db_lock);
+            return (long)np;
+        }
+        mutexUnlock(&g_db_lock);
+    }
     off_t r = lseek(fd, off, whence);
     return r >= 0 ? r : berr_host(errno);
 }
 static ssize_t b_pread(int fd, void* buf, size_t n, long off) {
+    if (fd >= 0 && fd < 1024 && g_db_fds[fd].f) {
+        mutexLock(&g_db_lock);
+        DbCacheFile* f = g_db_fds[fd].f;
+        if (f) {
+            ssize_t r = db_pread_locked(f, buf, n, (off_t)off);
+            if (r > 0) __atomic_fetch_add(&g_bionic_fs_reads, (uint64_t)r, __ATOMIC_RELAXED);
+            mutexUnlock(&g_db_lock);
+            return r >= 0 ? r : berr(L_EINVAL);
+        }
+        mutexUnlock(&g_db_lock);
+    }
     off_t cur = lseek(fd, 0, SEEK_CUR);
     if (cur < 0 || lseek(fd, off, SEEK_SET) < 0) return berr_host(errno);
     ssize_t r = read(fd, buf, n);
@@ -301,6 +593,17 @@ static ssize_t b_pread(int fd, void* buf, size_t n, long off) {
     return r >= 0 ? r : berr_host(e);
 }
 static ssize_t b_pwrite(int fd, const void* buf, size_t n, long off) {
+    if (fd >= 0 && fd < 1024 && g_db_fds[fd].f) {
+        mutexLock(&g_db_lock);
+        DbCacheFile* f = g_db_fds[fd].f;
+        if (f) {
+            ssize_t r = db_pwrite_locked(f, buf, n, (off_t)off);
+            if (r > 0) __atomic_fetch_add(&g_bionic_fs_writes, (uint64_t)r, __ATOMIC_RELAXED);
+            mutexUnlock(&g_db_lock);
+            return r >= 0 ? r : berr(L_ENOMEM);
+        }
+        mutexUnlock(&g_db_lock);
+    }
     off_t cur = lseek(fd, 0, SEEK_CUR);
     if (cur < 0 || lseek(fd, off, SEEK_SET) < 0) return berr_host(errno);
     ssize_t r = write(fd, buf, n);
@@ -357,19 +660,73 @@ static ssize_t b_sendfile(int out, int in, long* off, size_t count) {
     }
     return (ssize_t)done;
 }
-static int b_fsync(int fd) { (void)fd; return 0; }
-static int b_fdatasync(int fd) { (void)fd; return 0; }
-static int b_ftruncate(int fd, long len) { return ftruncate(fd, len) == 0 ? 0 : berr_host(errno); }
+static int b_fsync(int fd) {
+    if (fd >= 0 && fd < 1024 && g_db_fds[fd].f) {
+        mutexLock(&g_db_lock);
+        DbCacheFile* f = g_db_fds[fd].f;
+        if (f && f->dirty && !ends_with(f->host, "-journal")) {
+            uint64_t now = armTicksToNs(armGetSystemTick());
+            if (now - f->last_flush_ns > 5000000000ull) { // flush at most once per 5s during bulk SQLite builds
+                db_flush_locked(f);
+            }
+        }
+        mutexUnlock(&g_db_lock);
+    }
+    return 0;
+}
+static int b_fdatasync(int fd) { return b_fsync(fd); }
+static int b_ftruncate(int fd, long len) {
+    if (fd >= 0 && fd < 1024 && g_db_fds[fd].f) {
+        if (len < 0) return berr(L_EINVAL);
+        mutexLock(&g_db_lock);
+        DbCacheFile* f = g_db_fds[fd].f;
+        if (f) {
+            if ((size_t)len > f->size) {
+                if (!db_ensure_cap(f, (size_t)len)) {
+                    mutexUnlock(&g_db_lock);
+                    return berr(L_ENOMEM);
+                }
+                memset(f->data + f->size, 0, (size_t)len - f->size);
+            }
+            f->size = (size_t)len;
+            f->dirty = true;
+            mutexUnlock(&g_db_lock);
+            return 0;
+        }
+        mutexUnlock(&g_db_lock);
+    }
+    return ftruncate(fd, len) == 0 ? 0 : berr_host(errno);
+}
 static int b_dup(int fd) {
     int r = dup(fd);
-    if (r >= 0 && r < 1024 && fd >= 0 && fd < 1024) g_fd_ino[r] = g_fd_ino[fd];
+    if (r >= 0 && r < 1024 && fd >= 0 && fd < 1024) {
+        g_fd_ino[r] = g_fd_ino[fd];
+        mutexLock(&g_db_lock);
+        if (g_db_fds[fd].f) {
+            g_db_fds[r] = g_db_fds[fd];
+            g_db_fds[r].f->open_refs++;
+        }
+        mutexUnlock(&g_db_lock);
+    }
     return r >= 0 ? r : berr_host(errno);
 }
 static int b_dup2(int fd, int to) {
     // Keep nxlink stdout/stderr intact so guest logcat redirectors (e.g. libunienc_c) don't swallow host logs
     if (to == 1 || to == 2) return to;
     int r = dup2(fd, to);
-    if (r >= 0 && r < 1024 && fd >= 0 && fd < 1024) g_fd_ino[r] = g_fd_ino[fd];
+    if (r >= 0 && r < 1024 && fd >= 0 && fd < 1024) {
+        g_fd_ino[r] = g_fd_ino[fd];
+        mutexLock(&g_db_lock);
+        if (g_db_fds[r].f) {
+            if (g_db_fds[r].f->open_refs > 0) g_db_fds[r].f->open_refs--;
+            g_db_fds[r].f = NULL;
+        }
+        if (g_db_fds[fd].f) {
+            g_db_fds[r] = g_db_fds[fd];
+            g_db_fds[r].f->open_refs++;
+        }
+        mutexUnlock(&g_db_lock);
+    }
     return r >= 0 ? r : berr_host(errno);
 }
 static int b_isatty(int fd) { (void)fd; return 0; }
@@ -444,10 +801,33 @@ static void to_bstat(const struct stat* h, BStat* b) {
     b->st_ctim.tv_sec = h->st_ctime;
 }
 
+static void fill_db_bstat(const DbCacheFile* f, BStat* out) {
+    memset(out, 0, sizeof *out);
+    out->st_dev = 1;
+    out->st_ino = path_ino(f->host);
+    out->st_mode = S_IFREG | 0644;
+    out->st_nlink = 1;
+    out->st_uid = 10123;
+    out->st_gid = 10123;
+    out->st_size = (int64_t)f->size;
+    out->st_blksize = 4096;
+    out->st_blocks = (out->st_size + 511) / 512;
+}
+
 static int b_stat(const char* path, BStat* out) {
     char host[512];
     struct stat st;
     if (!open_path(path, host, sizeof host)) return berr(L_ENOENT);
+    if (is_cached_db_path(host)) {
+        mutexLock(&g_db_lock);
+        DbCacheFile* f = db_find_locked(host);
+        if (f) {
+            fill_db_bstat(f, out);
+            mutexUnlock(&g_db_lock);
+            return 0;
+        }
+        mutexUnlock(&g_db_lock);
+    }
     if (stat(host, &st) != 0) {
         // the root of the fake filesystem and its standard folders exist even before anything was written there
         char abs[1024];
@@ -465,6 +845,16 @@ static int b_stat(const char* path, BStat* out) {
 }
 static int b_lstat(const char* path, BStat* out) { return b_stat(path, out); }
 static int b_fstat(int fd, BStat* out) {
+    if (fd >= 0 && fd < 1024 && g_db_fds[fd].f) {
+        mutexLock(&g_db_lock);
+        DbCacheFile* f = g_db_fds[fd].f;
+        if (f) {
+            fill_db_bstat(f, out);
+            mutexUnlock(&g_db_lock);
+            return 0;
+        }
+        mutexUnlock(&g_db_lock);
+    }
     struct stat st;
     if (fstat(fd, &st) != 0) return berr_host(errno);
     to_bstat(&st, out);
@@ -492,7 +882,23 @@ static int b_faccessat(int dirfd, const char* path, int mode, int flags) {
         if (!bionic_host_path(path, host, sizeof host)) return berr(L_ENOENT); \
         return (call) == 0 ? 0 : berr_host(errno);                           \
     }
-PATH_OP(unlink, unlink(host))
+static int b_unlink(const char* path) {
+    char host[512];
+    if (!bionic_host_path(path, host, sizeof host)) return berr(L_ENOENT);
+    if (is_cached_db_path(host)) {
+        mutexLock(&g_db_lock);
+        DbCacheFile* f = db_find_locked(host);
+        if (f) {
+            f->dirty = false;
+            if (f->open_refs == 0) {
+                free(f->data);
+                memset(f, 0, sizeof *f);
+            }
+        }
+        mutexUnlock(&g_db_lock);
+    }
+    return unlink(host) == 0 ? 0 : berr_host(errno);
+}
 
 // Linux refuses a directory that isn't empty; FAT through libnx may not, or says so with another error
 static int b_rmdir(const char* path) {

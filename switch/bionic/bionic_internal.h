@@ -71,6 +71,11 @@ static inline int berr(int linux_errno) {
 }
 
 // the per-file symbol tables, ended by a NULL name; b_table.c joins them
+// b_fs.c -> b_stdio.c / b_mem.c / main.c: RAM-backed SQLite .db/.mdb cache hooks
+void bionic_db_on_rename(const char* old_host, const char* new_host);
+bool bionic_db_read_at(int fd, void* dst, size_t len, off_t off, size_t* out_read);
+void bionic_db_flush_all(void);
+
 extern const SoSymbol b_thread_symbols[];
 extern const SoSymbol b_stdio_symbols[];
 extern const SoSymbol b_fs_symbols[];

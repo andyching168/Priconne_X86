@@ -221,16 +221,19 @@ static void* b_mmap(void* addr, size_t len, int prot, int flags, int fd, long of
     }
     mutexUnlock(&g_lock);
     if (!(flags & LMAP_ANONYMOUS) && fd >= 0) {
-        off_t cur = lseek(fd, 0, SEEK_CUR);
-        if (lseek(fd, off, SEEK_SET) >= 0) {
-            size_t done = 0;
-            while (done < len) {
-                ssize_t r = read(fd, (char*)p + done, len - done);
-                if (r <= 0) break;
-                done += (size_t)r;
+        size_t db_got = 0;
+        if (!bionic_db_read_at(fd, p, len, (off_t)off, &db_got)) {
+            off_t cur = lseek(fd, 0, SEEK_CUR);
+            if (lseek(fd, off, SEEK_SET) >= 0) {
+                size_t done = 0;
+                while (done < len) {
+                    ssize_t r = read(fd, (char*)p + done, len - done);
+                    if (r <= 0) break;
+                    done += (size_t)r;
+                }
             }
+            lseek(fd, cur, SEEK_SET);
         }
-        lseek(fd, cur, SEEK_SET);
     }
     return p;
 }

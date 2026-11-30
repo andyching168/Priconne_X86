@@ -419,7 +419,9 @@ extern uint64_t g_bionic_net_rx;
         svcSleepThread(4 * 1000 * 1000LL);
     }
 
+extern void bionic_db_flush_all(void);
 done:
+    bionic_db_flush_all();
     appletSetMediaPlaybackState(false);
     LOG("m4: exiting (total trap_hits=%u)\n", so_trap_hits());
     if (g_log) fclose(g_log);
