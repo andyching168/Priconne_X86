@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Lets the logged-in user open a Switch's homebrew USB interface (libnx usbComms: usb-botbase, haze, ...)
+# without root. Install:
+#   sudo cp switch/udev/70-switch-homebrew.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+SUBSYSTEM=="usb", ATTR{idVendor}=="057e", ATTR{idProduct}=="3000", TAG+="uaccess"

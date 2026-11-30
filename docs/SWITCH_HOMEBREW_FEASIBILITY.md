@@ -119,7 +119,8 @@ recompiler 留作 fallback，用在除錯（單步、trace）或真的需要模�
 ## 6. 建議里程碑（修訂版）
 
 1. **M0 – NVK smoke test** ✅（2026-11-30，實機，title takeover 模式，`switch/nvk_smoke`）：結果見下方。
-2. **M1 – 原生 loader**：仿照 so_util 的做法載入一個自己用 NDK 編的 arm64 小程式，import 經 thunk 接到 ScarletNX 的 `hle_libc`。
+2. **M1 – 原生 loader** ✅（2026-11-30，實機，`switch/m1_loader`）：通用的 Horizon .so loader 加上 bionic TLS。結果見下方。
+   **M1b**（尚未開始）：import 經 thunk 接到 ScarletNX 的 `hle_*`，處理 ABI 不同的函式（FILE*、pthread、stat 等）。
 3. **M2 – GLES 三角形**：NDK 編的 GLES3 小程式，走 `gles2*.c` → NVK。
 4. **M3 – jni_fake no_std**：先在 Linux 上以 `no_std` 編譯通過，再交叉編到 Switch。
 5. **M4 – Unity 6 開機**，畫面到 Cygames splash。
@@ -140,7 +141,66 @@ nxvk 26.2.2 portlib，在實機上以 title takeover 模式執行，經 nxlink �
   - **`textureCompressionETC2=0`**，但格式查詢卻回報 ETC2 可以 sampled。ScarletNX 沒有 ETC2 的 CPU 解碼備援，所以如果遊戲的貼圖是 ETC2，就要補解碼，或者實測看看不開 feature 直接用行不行。
   - `R8G8B8_UNORM` 不支援，這正是 `gles_rgb.comp` 存在的原因，而且已經測試通過。
 
+### M1 實測結果
+
+先查了遊戲本身的 .so（TW v6.0.1）：全部只用 RELA relocation，類型只有 `RELATIVE`、`ABS64`、`GLOB_DAT`、`JUMP_SLOT` 四種；沒有 `PT_TLS`，沒有 RELR 或 Android 的 APS2 壓縮格式；全部是 `BIND_NOW`，segment 對齊 16 KB。libil2cpp.so 約有 97.5 萬筆 relocation。
+
+loader（`switch/m1_loader/source/so_loader.c`）的做法：
+1. 把 segment 排進 heap buffer，套用 relocation。
+2. 用 `svcMapProcessCodeMemory` 移到 `virtmemFindCodeMemory` 找到的位址。
+3. 依 segment 逐頁設定權限，順序是先 RX，再 R，最後 RW。
+4. 找不到的 import 導到該 module 自己的 trap stub（`movz w17,#i; b common`），它會記下名字並回傳 0。
+5. 卸載時用 `svcUnmapProcessCodeMemory` 歸還記憶體。
+
+實機上 20/20 PASS：
+- **`TPIDR_EL0` 會被保存**：6 條執行緒分在核心 0–2，各做 3000 次 yield 或 sleep，沒有任何一次遺失。這代表 bionic TLS 可以直接用 `TPIDR_EL0`，不需要 `-mtp=soft` 這類變通。
+- **bionic 的 stack protector 可以運作**：它讀 `[tp+0x28]`，主執行緒和第二條執行緒都正常。
+- **呼叫與 relocation**：PLT import、varargs（`snprintf` 帶 int、字串、double、long long）、double 參數與回傳值、host 的 `qsort` 回呼 guest 的比較函式、guest 呼叫 host 傳來的函式指標、`GLOB_DAT` 指向 host 的資料、`RELATIVE` 的函式表和字串表、`DT_INIT_ARRAY`、trap stub，全部正確。
+- **errno**：bionic 的 `__errno` 和 newlib 的 `__errno` 簽名相同，可以直接共用。
+- **速度**：libguest.so 從載入到可以呼叫約 3 ms，其中 relocation 只占 107 µs。
+
+**遊戲本身的 .so（只載入，不執行）**：七個檔案全部載入成功。
+
+| 檔案 | 大小 | 總耗時（含 SD 讀取） | relocation 耗時 | relocation 數 | import 數 | 已用 host shim 解決 | 未解析 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| libil2cpp.so | 138 MiB | 1900 ms | 154 ms | 978,278 | 283 | 36 | 247 |
+| libunity.so | 26 MiB | 476 ms | 65 ms | 52,266 | 427 | 36（另有 31 個 weak 留空） | 360 |
+| libcri_ware_unity.so | 2 MiB | 74 ms | 35 ms | 6,997 | 171 | 27 | 144 |
+| libnative.so | 2 MiB | 44 ms | 12 ms | 3,544 | 182 | 33 | 149 |
+
+把全部 .so 合起來，不重複的未解析 symbol 共 **475 個**，清單在 `docs/switch_unresolved_imports.tsv`。
+
+- **依類別**：
+  - string/locale 69
+  - pthread 52
+  - stdio（`FILE*`）45
+  - libandroid 40
+  - libm 38
+  - POSIX 檔案／記憶體 37
+  - EGL/GLES 35
+  - mediandk 31
+  - process/signal/env 29
+  - network 29
+  - 其他
+- **ScarletNX 的 bridge 原始碼裡已經有其中 365 個（77%）的名字**，這些就是 M1b 要接 thunk 的對象。
+- **剩下 110 個**以這幾類為主：mediandk（`AMediaCodec`/`AMediaExtractor`）、`AHardwareBuffer`、`ASensor`、`*_l` 系列的 locale 函式、`wcsto*`、`timer_create`、`getifaddrs`。
+
+### 開發迴圈（實際用起來的樣子）
+
+- **`switch/deploy.sh <target>`**：完全自動。
+  1. 在編譯伺服器上編譯。
+  2. 透過 **usb-botbase** 按 Y 開啟 netloader。
+  3. 用 nxlink 送出並執行。
+  4. 收集 stdout。
+
+  另外有 `--shot` 可以截圖、`--exit-plus` 可以自動按 + 結束。
+- **usb-botbase**：裝在 `430000000000000B`，目前用 **Wi-Fi 模式**（TCP 6000）。筆電的 Type-C 埠是 device 角色，而 Switch 拒絕交換資料角色，所以 C-to-C 線走不通 USB。改回 USB 模式要換 A-to-C 線。
+- **`switch/sdtool.sh`**：透過 nxlink 對 SD 卡做 `ls`、`cat`、`write`、`rm`、`mkdir`，也能 `reboot`，不必再把 SD 卡拔下來。
+- **Atmosphère standalone gdbstub**：開在 TCP 22225（設定在 `system_settings.ini`，原檔備份為 `.bak-20261130`）。Fedora 內建的 `gdb` 可以直接用 `target extended-remote 172.16.0.68:22225` 連上。
+
 ## 待驗證問題
+
+- [x] Horizon 切換執行緒時是否保存 `TPIDR_EL0`（會，M1 實測）
 
 - [x] ScarletNX 的 compute shader 有沒有用到 storage image（有：`gles_rgb.comp`，實機 PASS）
 - [ ] Priconne 的貼圖是 ASTC 還是 ETC2（NVK 在 X1 上沒有開 `textureCompressionETC2`）

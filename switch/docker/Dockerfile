@@ -6,6 +6,7 @@ FROM docker.io/devkitpro/devkita64:latest
 # cross compiler never sees the host's other headers.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends glslang-tools libvulkan-dev xz-utils curl ca-certificates \
+        clang lld llvm \
  && mkdir -p /opt/vkheaders \
  && cp -r /usr/include/vulkan /usr/include/vk_video /opt/vkheaders/ \
  && rm -rf /var/lib/apt/lists/*
