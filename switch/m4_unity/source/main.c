@@ -27,6 +27,9 @@
 #include "libandroid_nx.h"
 #include "so_loader.h"
 
+void bionic_net_diag_report(void);
+
+
 #define APP_DIR "/switch/priconne"
 #define LOG_DIR "/switch/m4_unity"
 #define LIB_DIR "/switch/m1_loader/libs"
@@ -209,6 +212,50 @@ static void pump_swkbd_if_pending(bool* prev_touch, float last_tx, float last_ty
     }
 }
 
+// ---- in-game HTTP benchmark: the same plain-HTTP download as sdtool's httpbench, from a thread of our own while the
+// game runs, to tell the system's network speed under the game's load from the game's own downloader ----
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <sys/socket.h>
+#include <unistd.h>
+static void http_bench_once(void) {
+    const char* host = "img-pc.so-net.tw";
+    const char* path = "/dl/pool/Movie/e9/e99aee72107bf580"; // 5.5 MB, cached at the CDN
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, "80", &hints, &res) != 0 || !res) { LOG("m4-bench: getaddrinfo failed\n"); return; }
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (connect(fd, res->ai_addr, res->ai_addrlen) != 0) { LOG("m4-bench: connect failed\n"); freeaddrinfo(res); close(fd); return; }
+    freeaddrinfo(res);
+    char req[256];
+    int n = snprintf(req, sizeof req, "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", path, host);
+    send(fd, req, (size_t)n, 0);
+    static char buf[8192];
+    uint64_t total = 0, reads = 0, in_read = 0, first = 0;
+    for (;;) {
+        uint64_t a = armGetSystemTick();
+        ssize_t r = read(fd, buf, sizeof buf);
+        in_read += armGetSystemTick() - a;
+        if (r <= 0) break;
+        if (!first) first = armGetSystemTick();
+        total += (uint64_t)r;
+        reads++;
+    }
+    double secs = first ? (double)armTicksToNs(armGetSystemTick() - first) / 1e9 : 0.0;
+    LOG("m4-bench: in-game plain HTTP %llu bytes in %.2f s = %.2f MB/s (%llu reads of 8 KB, %.2f ms in read)\n",
+        (unsigned long long)total, secs, secs > 0 ? (double)total / 1048576.0 / secs : 0.0, (unsigned long long)reads,
+        reads ? (double)armTicksToNs(in_read) / 1e6 / (double)reads : 0.0);
+    close(fd);
+}
+static void http_bench_thread(void* arg) {
+    (void)arg;
+    for (int i = 0; i < 6; i++) { // every 30 s for 3 minutes: before, during and after the game's download
+        svcSleepThread(30ll * 1000000000ll);
+        http_bench_once();
+    }
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -216,10 +263,12 @@ int main(int argc, char** argv) {
     mutexInit(&g_log_lock);
     // Use expanded BSD socket buffers & 8 concurrent sessions for Priconne's parallel HTTPS asset downloader.
     SocketInitConfig sock_cfg = *socketGetDefaultInitConfig();
-    sock_cfg.tcp_tx_buf_size     = 0x20000;
-    sock_cfg.tcp_rx_buf_size     = 0x40000;
-    sock_cfg.tcp_tx_buf_max_size = 0x80000;
-    sock_cfg.tcp_rx_buf_max_size = 0x80000;
+    // mtheall/ftpd's buffers (source/switch/init.c), as sphaira's too: the asset download ran at ~1 MB/s with
+    // 256 KiB / 512 KiB, every read waiting ~10 ms in bsd for its 8 KiB
+    sock_cfg.tcp_tx_buf_size     = 1 * 1024 * 1024;
+    sock_cfg.tcp_rx_buf_size     = 1 * 1024 * 1024;
+    sock_cfg.tcp_tx_buf_max_size = 4 * 1024 * 1024;
+    sock_cfg.tcp_rx_buf_max_size = 4 * 1024 * 1024;
     sock_cfg.sb_efficiency       = 8;
     sock_cfg.num_bsd_sessions    = 8;
     socketInitialize(&sock_cfg);
@@ -254,6 +303,9 @@ int main(int argc, char** argv) {
         .log = m4_log,
     };
     bionic_init(&bcfg);
+    // the main thread runs Unity's frame: at the guest threads' priority, so it is time-sliced with them
+    // (bionic_internal.h, BIONIC_GUEST_PRIORITY)
+    svcSetThreadPriority(CUR_THREAD_HANDLE, 59);
     bionic_thread_attach();
     mutexInit(&g_kbd_lock);
     appletSetMediaPlaybackState(true); // prevent auto-sleep during long asset downloads / cutscenes
@@ -368,6 +420,11 @@ int main(int argc, char** argv) {
     LOG("m4: calling jni_fake_unity_on_surface(%p)...\n", native_win);
     jni_fake_unity_on_surface(native_win);
     LOG("m4: surface attached, entering render loop (press + to exit)\n");
+    if (getenv("M4_HTTP_BENCH")) { // the in-game download benchmark, on demand only
+        static Thread bench_thread;
+        if (R_SUCCEEDED(threadCreate(&bench_thread, http_bench_thread, NULL, NULL, 64 * 1024, 0x2C, -2)))
+            threadStart(&bench_thread);
+    }
 
     int frame = 0;
     bool prev_touch = false;
@@ -409,6 +466,7 @@ extern uint64_t g_bionic_net_rx;
 
         bool ok = jni_fake_unity_render_frame();
         frame++;
+        bionic_net_diag_report();
         if (frame == 1 || frame == 10 || frame % 60 == 0) {
             LOG("m4: frame %d (render=%d, trap_hits=%u, rd=%lluK wr=%lluK rx=%lluK)\n",
                 frame, ok ? 1 : 0, so_trap_hits(),

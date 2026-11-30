@@ -75,6 +75,24 @@ static inline int berr(int linux_errno) {
 void bionic_db_on_rename(const char* old_host, const char* new_host);
 bool bionic_db_read_at(int fd, void* dst, size_t len, off_t off, size_t* out_read);
 void bionic_db_flush_all(void);
+// Thread priorities. Horizon time-slices one priority only, 59 on cores 0-2 (every 10 ms); threads of any other
+// priority run until they wait. Unity's threads, the main one included, run at 59, so one that spins hands its core
+// on within 10 ms (one at a higher priority that spun held it for good: a black screen until a debugger reshuffled
+// the queues). A thread that does network I/O is raised to BIONIC_IO_PRIORITY the first time it reads a socket or
+// polls: it waits nearly all the time, and at 59 each wake-up queued for the others' slices, ~10 ms for every read
+enum { BIONIC_GUEST_PRIORITY = 59, BIONIC_IO_PRIORITY = 0x2C };
+// b_net.c: network diagnostics. read()/write()/close() on a socket go through b_fs.c, which reports them here
+bool bionic_net_is_socket(int fd);
+void bionic_net_note_rx(int fd, ssize_t n, uint64_t ns);
+void bionic_net_note_tx(int fd, ssize_t n);
+void bionic_net_note_close(int fd);
+// file-write diagnostics (b_stdio.c, b_fs.c), reported with the network's (bionic_net_diag_report)
+typedef struct {
+    _Atomic uint64_t fwrite_calls, fwrite_bytes, fflush_calls, write_calls, write_bytes, pwrite_calls, fopen_w;
+} BionicWriteStats;
+extern BionicWriteStats g_bionic_wstats;
+void bionic_net_call_begin(void); // around a bsd call: how many are in flight at once
+void bionic_net_call_end(void);
 
 extern const SoSymbol b_thread_symbols[];
 extern const SoSymbol b_stdio_symbols[];

@@ -19,6 +19,8 @@ static BThread* g_threads;      // every record
 static Mutex g_threads_lock;
 static int g_next_tid = 4243;    // the main thread is the process (bionic: its tid is the pid)
 static int g_next_core;
+// the guest's threads: the priority the kernel rotates every 10 ms on cores 0-2 (bionic_internal.h)
+enum { GUEST_THREAD_PRIORITY = BIONIC_GUEST_PRIORITY };
 
 static uint64_t self_tag(void) { return (uint64_t)threadGetCurHandle(); }
 
@@ -416,9 +418,14 @@ static int b_pthread_create(BThread** out, const BAttr* attr, void* (*start)(voi
     size_t stack = attr && attr->stack_size ? attr->stack_size : DEFAULT_STACK;
     stack = (stack + 0xFFF) & ~(size_t)0xFFF;
     if (stack < 0x10000) stack = 0x10000;
-    // the application's three cores, in turn: a thread stays on the core it starts on
+    // Priority 59 is the one Horizon time-slices on the application's cores (every 10 ms, kern_k_dpc_manager.cpp);
+    // threads of any other priority run until they wait or yield. Unity's threads were made at 0x2C, and a thread
+    // that spun (waiting on a flag another thread of its core would set) held its core for good: the game froze on a
+    // black screen until a debugger's attach shuffled the queues. Each thread starts on the next of the three
+    // application cores and may move to an idle one
     int core = __atomic_fetch_add(&g_next_core, 1, __ATOMIC_RELAXED) % 3;
-    Result rc = threadCreate(&t->nx, thread_entry, t, NULL, stack, 0x2C, core);
+    Result rc = threadCreate(&t->nx, thread_entry, t, NULL, stack, GUEST_THREAD_PRIORITY, core);
+    if (R_SUCCEEDED(rc)) svcSetThreadCoreMask(t->nx.handle, core, 0x7);
     if (R_FAILED(rc)) {
         BLOG("bionic: pthread_create: threadCreate(%zu bytes) = 0x%x\n", stack, rc);
         free(t);

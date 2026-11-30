@@ -488,6 +488,7 @@ static int b_close(int fd) {
         }
         mutexUnlock(&g_db_lock);
     }
+    if (bionic_net_is_socket(fd)) bionic_net_note_close(fd);
     return close(fd) == 0 ? 0 : berr_host(errno);
 }
 uint64_t g_bionic_fs_writes = 0;
@@ -529,6 +530,15 @@ static ssize_t b_read(int fd, void* buf, size_t n) {
         }
         mutexUnlock(&g_db_lock);
     }
+    if (bionic_net_is_socket(fd)) {
+        uint64_t t0 = armGetSystemTick();
+        bionic_net_call_begin();
+        ssize_t r = read(fd, buf, n);
+        int e = errno;
+        bionic_net_call_end();
+        bionic_net_note_rx(fd, r, armTicksToNs(armGetSystemTick() - t0));
+        return r >= 0 ? r : berr_host(e);
+    }
     ssize_t r = read(fd, buf, n);
     if (r > 0) __atomic_fetch_add(&g_bionic_fs_reads, (uint64_t)r, __ATOMIC_RELAXED);
     return r >= 0 ? r : berr_host(errno);
@@ -549,7 +559,14 @@ static ssize_t b_write(int fd, const void* buf, size_t n) {
         mutexUnlock(&g_db_lock);
     }
     ssize_t r = write(fd, buf, n);
-    if (r > 0) __atomic_fetch_add(&g_bionic_fs_writes, (uint64_t)r, __ATOMIC_RELAXED);
+    if (bionic_net_is_socket(fd)) bionic_net_note_tx(fd, r);
+    else {
+        g_bionic_wstats.write_calls++;
+        if (r > 0) {
+            g_bionic_wstats.write_bytes += (uint64_t)r;
+            __atomic_fetch_add(&g_bionic_fs_writes, (uint64_t)r, __ATOMIC_RELAXED);
+        }
+    }
     return r >= 0 ? r : berr_host(errno);
 }
 static long b_lseek(int fd, long off, int whence) {
@@ -604,6 +621,7 @@ static ssize_t b_pwrite(int fd, const void* buf, size_t n, long off) {
         }
         mutexUnlock(&g_db_lock);
     }
+    g_bionic_wstats.pwrite_calls++;
     off_t cur = lseek(fd, 0, SEEK_CUR);
     if (cur < 0 || lseek(fd, off, SEEK_SET) < 0) return berr_host(errno);
     ssize_t r = write(fd, buf, n);

@@ -13,6 +13,134 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
+
+// ---- network diagnostics (bionic_net_diag_report) ----
+// Which fds are sockets the guest made (socket, accept, and the loopback pairs behind socketpair/pipe), so that
+// read()/write()/close() in b_fs.c can tell a socket from a file; and what the network did since the last report.
+static _Atomic uint8_t g_sock_fd[1024];     // 1 a socket to the outside, 2 a loopback pair's end
+static _Atomic uint64_t g_sock_rx[1024];    // bytes received on each open socket
+static _Atomic uint64_t g_sock_last_tick[1024]; // when its last read returned: the gap to the next is the reader's
+static struct {
+    _Atomic uint64_t rx, tx, rx_calls, rx_eagain, opened, closed, closed_rx, connects;
+    _Atomic uint64_t polls, poll_timeouts, poll_ns, poll_fds, rx_ns, rx_gap_ns, rx_blocking;
+} g_nd;
+
+static void sock_mark(int fd, uint8_t kind) {
+    if (fd >= 0 && fd < 1024) {
+        g_sock_fd[fd] = kind;
+        g_sock_rx[fd] = 0;
+        g_sock_last_tick[fd] = 0;
+        if (kind == 1) g_nd.opened++;
+    }
+}
+// bsd calls in flight across the process now, and the most at once since the last report: libnx gives each call one
+// of num_bsd_sessions sessions, and a call waits for a free one
+static _Atomic int g_bsd_inflight, g_bsd_inflight_max;
+void bionic_net_call_begin(void) {
+    int n = ++g_bsd_inflight;
+    int m = g_bsd_inflight_max;
+    while (n > m && !__atomic_compare_exchange_n(&g_bsd_inflight_max, &m, n, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
+void bionic_net_call_end(void) { --g_bsd_inflight; }
+
+// the calling thread does network I/O: raise it once (BIONIC_IO_PRIORITY)
+static void io_thread_raise(void) {
+    static __thread bool raised;
+    static _Atomic unsigned count;
+    if (raised) return;
+    raised = true;
+    s32 prio = 0;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    if (prio <= BIONIC_IO_PRIORITY) return;
+    Result rc = svcSetThreadPriority(CUR_THREAD_HANDLE, BIONIC_IO_PRIORITY);
+    unsigned n = ++count;
+    if (n <= 16) BLOG("bionic: network thread %u raised from priority %d to %d (rc 0x%x)\n", n, prio, BIONIC_IO_PRIORITY, rc);
+}
+
+bool bionic_net_is_socket(int fd) { return fd >= 0 && fd < 1024 && g_sock_fd[fd] != 0; }
+void bionic_net_note_rx(int fd, ssize_t n, uint64_t ns) {
+    if (fd < 0 || fd >= 1024 || g_sock_fd[fd] != 1) return; // a loopback pair is not the network
+    io_thread_raise();
+    g_nd.rx_calls++;
+    g_nd.rx_ns += ns;
+    uint64_t now = armGetSystemTick(), last = g_sock_last_tick[fd];
+    uint64_t gap = last ? armTicksToNs(now - last) - ns : 0;
+    if (gap < 1000000000ull) g_nd.rx_gap_ns += gap; // not across idle periods
+    g_sock_last_tick[fd] = now;
+    if (n > 0) {
+        g_nd.rx += (uint64_t)n;
+        if (fd >= 0 && fd < 1024) g_sock_rx[fd] += (uint64_t)n;
+    } else if (n < 0) {
+        g_nd.rx_eagain++;
+    }
+}
+void bionic_net_note_tx(int fd, ssize_t n) {
+    if (fd < 0 || fd >= 1024 || g_sock_fd[fd] != 1) return;
+    if (n > 0) g_nd.tx += (uint64_t)n;
+}
+void bionic_net_note_close(int fd) {
+    if (fd < 0 || fd >= 1024) return;
+    if (g_sock_fd[fd] == 1) {
+        g_nd.closed++;
+        g_nd.closed_rx += g_sock_rx[fd];
+    }
+    g_sock_fd[fd] = 0;
+}
+
+// one line of what the network did since the last call (at most once a second), nothing when it was idle
+void bionic_net_diag_report(void) {
+    static uint64_t last_tick, last[15];
+    uint64_t now = armGetSystemTick();
+    if (last_tick && armTicksToNs(now - last_tick) < 1000000000ull) return;
+    uint64_t cur[15] = {g_nd.rx, g_nd.tx, g_nd.rx_calls, g_nd.rx_eagain, g_nd.opened, g_nd.closed, g_nd.closed_rx,
+                        g_nd.connects, g_nd.polls, g_nd.poll_timeouts, g_nd.poll_ns, g_nd.poll_fds, g_nd.rx_ns,
+                        g_nd.rx_gap_ns, g_nd.rx_blocking};
+    uint64_t d[15];
+    for (int i = 0; i < 15; i++) d[i] = cur[i] - last[i];
+    int inflight_max = __atomic_exchange_n(&g_bsd_inflight_max, g_bsd_inflight, __ATOMIC_RELAXED);
+    double secs = last_tick ? (double)armTicksToNs(now - last_tick) / 1e9 : 1.0;
+    last_tick = now;
+    memcpy(last, cur, sizeof last);
+    {
+        static uint64_t lw[7];
+        uint64_t w[7] = {g_bionic_wstats.fwrite_calls, g_bionic_wstats.fwrite_bytes, g_bionic_wstats.fflush_calls,
+                         g_bionic_wstats.write_calls, g_bionic_wstats.write_bytes, g_bionic_wstats.pwrite_calls,
+                         g_bionic_wstats.fopen_w};
+        uint64_t dw[7];
+        for (int i = 0; i < 7; i++) dw[i] = w[i] - lw[i];
+        memcpy(lw, w, sizeof lw);
+        if (dw[0] || dw[3] || dw[5] || dw[2])
+            BLOG("fs-diag: fwrite %llu calls %.0f KB (%.1f KB each) | fflush %llu | write %llu calls %.0f KB | pwrite %llu | "
+                 "fopen for writing %llu\n",
+                 (unsigned long long)dw[0], (double)dw[1] / 1024.0, dw[0] ? (double)dw[1] / 1024.0 / (double)dw[0] : 0.0,
+                 (unsigned long long)dw[2], (unsigned long long)dw[3], (double)dw[4] / 1024.0,
+                 (unsigned long long)dw[5], (unsigned long long)dw[6]);
+    }
+    if (!d[0] && !d[1] && !d[4] && !d[8]) return;
+    int open_now = 0;
+    for (int i = 0; i < 1024; i++) open_now += g_sock_fd[i] == 1;
+    // how busy each application core was: its idle ticks since the last report
+    static uint64_t last_idle[3];
+    double idle[3] = {0};
+    for (int c = 0; c < 3; c++) {
+        u64 t = 0;
+        if (R_SUCCEEDED(svcGetInfo(&t, InfoType_IdleTickCount, INVALID_HANDLE, c))) {
+            idle[c] = last_idle[c] ? 100.0 * (double)armTicksToNs(t - last_idle[c]) / 1e9 / secs : -1.0;
+            last_idle[c] = t;
+        } else {
+            idle[c] = -1.0;
+        }
+    }
+    BLOG("net-diag: rx %.0f KB/s (%llu reads, %llu EAGAIN, %.1f KB/read) tx %llu B | sockets open %d, +%llu opened "
+         "-%llu closed (%.0f KB each), %llu connects | poll %llu calls (%.1f fds), %llu timed out, %.0f ms waited | "
+         "per read: %.2f ms in read, %.2f ms between | bsd calls at once max %d | idle c0 %.0f%%\n",
+         (double)d[0] / 1024.0 / secs, (unsigned long long)d[2], (unsigned long long)d[3],
+         d[2] ? (double)d[0] / 1024.0 / (double)d[2] : 0.0, (unsigned long long)d[1], open_now,
+         (unsigned long long)d[4], (unsigned long long)d[5], d[5] ? (double)d[6] / 1024.0 / (double)d[5] : 0.0,
+         (unsigned long long)d[7], (unsigned long long)d[8], d[8] ? (double)d[11] / (double)d[8] : 0.0,
+         (unsigned long long)d[9], (double)d[10] / 1e6, d[2] ? (double)d[12] / 1e6 / (double)d[2] : 0.0,
+         d[2] ? (double)d[13] / 1e6 / (double)d[2] : 0.0, inflight_max, idle[0]);
+}
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -142,6 +270,7 @@ static int b_socket(int domain, int type, int protocol) {
         int fl = fcntl(fd, F_GETFL, 0);
         if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
     }
+    sock_mark(fd, 1);
     return fd;
 }
 
@@ -197,6 +326,8 @@ static int make_loopback_pair(int sv[2], int nonblock) {
     }
     sv[0] = a;
     sv[1] = c;
+    sock_mark(a, 2);
+    sock_mark(c, 2);
     return 0;
 }
 
@@ -219,6 +350,19 @@ static int b_connect(int fd, const void* addr, socklen_t addrlen) {
     struct sockaddr_storage ss;
     socklen_t hlen = 0;
     if (!sockaddr_to_host(addr, addrlen, &ss, &hlen)) return berr(L_EAFNOSUPPORT);
+    g_nd.connects++;
+    if (ss.ss_family == AF_INET) {
+        static _Atomic unsigned logged;
+        const struct sockaddr_in* in = (const struct sockaddr_in*)&ss;
+        if (++logged <= 32) {
+            char ip[INET_ADDRSTRLEN] = "?";
+            inet_ntop(AF_INET, &in->sin_addr, ip, sizeof ip);
+            int rcv = 0;
+            socklen_t rl = sizeof rcv;
+            getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcv, &rl);
+            BLOG("net-diag: connect fd %d -> %s:%u (SO_RCVBUF %d)\n", fd, ip, ntohs(in->sin_port), rcv);
+        }
+    }
     int r = connect(fd, (const struct sockaddr*)&ss, hlen);
     if (r != 0) {
         int e = errno;
@@ -253,6 +397,7 @@ static int b_accept4(int fd, void* addr, socklen_t* addrlen, int flags) {
         int fl = fcntl(cfd, F_GETFL, 0);
         if (fl >= 0) fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
     }
+    sock_mark(cfd, 1);
     return cfd;
 }
 
@@ -277,8 +422,14 @@ static ssize_t b_sendto(int fd, const void* buf, size_t len, int flags, const vo
 uint64_t g_bionic_net_rx = 0;
 
 static ssize_t b_recv(int fd, void* buf, size_t len, int flags) {
+    uint64_t t0 = armGetSystemTick();
+    bionic_net_call_begin();
     ssize_t r = recv(fd, buf, len, msg_flags_to_host(flags));
+    bionic_net_call_end();
+    int e = errno;
     if (r > 0) __atomic_fetch_add(&g_bionic_net_rx, (uint64_t)r, __ATOMIC_RELAXED);
+    bionic_net_note_rx(fd, r, armTicksToNs(armGetSystemTick() - t0));
+    errno = e;
     return r >= 0 ? r : berr_host(errno);
 }
 
@@ -467,6 +618,14 @@ static int b_getaddrinfo(const char* node, const char* service, const BAddrinfo*
         BLOG("b_net: getaddrinfo(%s, %s) FAILED rc=%d\n", node ? node : "(null)", service ? service : "(null)", rc);
         return rc ? rc : -2;
     }
+    {
+        static _Atomic unsigned logged;
+        if (++logged <= 32 && hres->ai_family == AF_INET) {
+            char ip[INET_ADDRSTRLEN] = "?";
+            inet_ntop(AF_INET, &((const struct sockaddr_in*)hres->ai_addr)->sin_addr, ip, sizeof ip);
+            BLOG("net-diag: getaddrinfo(%s) -> %s\n", node ? node : "(null)", ip);
+        }
+    }
 
     BAddrinfo* head = NULL;
     BAddrinfo** tail = &head;
@@ -573,7 +732,19 @@ static int b_poll(struct pollfd* fds, nfds_t nfds, int timeout) {
         if (timeout > 0) svcSleepThread((s64)timeout * 1000000ll);
         return 0;
     }
+    for (nfds_t i = 0; i < nfds; i++)
+        if (bionic_net_is_socket(fds[i].fd) && g_sock_fd[fds[i].fd] == 1) {
+            io_thread_raise();
+            break;
+        }
+    uint64_t t0 = armGetSystemTick();
+    bionic_net_call_begin();
     int r = poll(fds, nfds, timeout);
+    bionic_net_call_end();
+    g_nd.polls++;
+    g_nd.poll_fds += nfds;
+    g_nd.poll_ns += armTicksToNs(armGetSystemTick() - t0);
+    if (r == 0 && timeout != 0) g_nd.poll_timeouts++;
     return r >= 0 ? r : berr_host(errno);
 }
 

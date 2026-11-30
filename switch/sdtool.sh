@@ -17,7 +17,7 @@ NRO="$HERE/sdtool/out/sdtool.nro"
 if [ ! -f "$NRO" ] || [ "${SDTOOL_REBUILD:-0}" = 1 ]; then
     mkdir -p "$(dirname "$NRO")"
     if [ -n "$BUILD_HOST" ]; then
-        rsync -a --delete --exclude build --exclude out --exclude tools --exclude '*.nro' \
+        rsync -a --delete --exclude build --exclude out --exclude /tools --exclude '*.nro' \
             "$HERE/" "$BUILD_HOST:$BUILD_DIR/switch/"
         ssh "$BUILD_HOST" "cd $BUILD_DIR && ./switch/build.sh sdtool -j\$(nproc)" >/dev/null 2>&1
         scp -q "$BUILD_HOST:$BUILD_DIR/switch/sdtool/sdtool.nro" "$NRO"
