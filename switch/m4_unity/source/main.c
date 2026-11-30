@@ -403,10 +403,18 @@ int main(int argc, char** argv) {
 
         pump_swkbd_if_pending(&prev_touch, last_tx, last_ty);
 
+extern uint64_t g_bionic_fs_reads;
+extern uint64_t g_bionic_fs_writes;
+extern uint64_t g_bionic_net_rx;
+
         bool ok = jni_fake_unity_render_frame();
         frame++;
         if (frame == 1 || frame == 10 || frame % 60 == 0) {
-            LOG("m4: frame %d (render=%d, trap_hits=%u)\n", frame, ok ? 1 : 0, so_trap_hits());
+            LOG("m4: frame %d (render=%d, trap_hits=%u, rd=%lluK wr=%lluK rx=%lluK)\n",
+                frame, ok ? 1 : 0, so_trap_hits(),
+                (unsigned long long)(g_bionic_fs_reads / 1024),
+                (unsigned long long)(g_bionic_fs_writes / 1024),
+                (unsigned long long)(g_bionic_net_rx / 1024));
         }
         svcSleepThread(4 * 1000 * 1000LL);
     }

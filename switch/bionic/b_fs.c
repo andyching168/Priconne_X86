@@ -240,6 +240,20 @@ static int flags_to_linux(int h) {
     return f;
 }
 
+// Horizon sdmc: returns st_ino == 0 for every file, which breaks SQLite's (st_dev, st_ino) inode table
+// when multiple databases (manifest.db + master.mdb) are open simultaneously. Synthesize a stable
+// FNV-1a 64-bit inode from the host path and remember it per open fd for fstat().
+static uint64_t g_fd_ino[1024];
+
+static uint64_t path_ino(const char* s) {
+    uint64_t h = 14695981039346656037ull;
+    for (const unsigned char* p = (const unsigned char*)s; p && *p; p++) {
+        h ^= *p;
+        h *= 1099511628211ull;
+    }
+    return h ? h : 1ull;
+}
+
 static int b_open(const char* path, int flags, int mode) {
     char host[512];
     if (!open_path(path, host, sizeof host)) return berr(L_ENOENT);
@@ -249,6 +263,7 @@ static int b_open(const char* path, int flags, int mode) {
         if (!S_ISDIR(st.st_mode)) return berr(L_ENOTDIR);
     }
     int fd = open(host, flags_to_host(flags), mode);
+    if (fd >= 0 && fd < 1024) g_fd_ino[fd] = path_ino(host);
     return fd >= 0 ? fd : berr_host(errno);
 }
 static int b___open_2(const char* path, int flags) { return b_open(path, flags, 0); }
@@ -259,12 +274,17 @@ static int b_openat(int dirfd, const char* path, int flags, int mode) {
 static int b_creat(const char* path, int mode) { return b_open(path, LO_WRONLY | LO_CREAT | LO_TRUNC, mode); }
 
 static int b_close(int fd) { return close(fd) == 0 ? 0 : berr_host(errno); }
+uint64_t g_bionic_fs_writes = 0;
+uint64_t g_bionic_fs_reads = 0;
+
 static ssize_t b_read(int fd, void* buf, size_t n) {
     ssize_t r = read(fd, buf, n);
+    if (r > 0) __atomic_fetch_add(&g_bionic_fs_reads, (uint64_t)r, __ATOMIC_RELAXED);
     return r >= 0 ? r : berr_host(errno);
 }
 static ssize_t b_write(int fd, const void* buf, size_t n) {
     ssize_t r = write(fd, buf, n);
+    if (r > 0) __atomic_fetch_add(&g_bionic_fs_writes, (uint64_t)r, __ATOMIC_RELAXED);
     return r >= 0 ? r : berr_host(errno);
 }
 static long b_lseek(int fd, long off, int whence) {
@@ -277,6 +297,7 @@ static ssize_t b_pread(int fd, void* buf, size_t n, long off) {
     ssize_t r = read(fd, buf, n);
     int e = errno;
     lseek(fd, cur, SEEK_SET);
+    if (r > 0) __atomic_fetch_add(&g_bionic_fs_reads, (uint64_t)r, __ATOMIC_RELAXED);
     return r >= 0 ? r : berr_host(e);
 }
 static ssize_t b_pwrite(int fd, const void* buf, size_t n, long off) {
@@ -285,6 +306,7 @@ static ssize_t b_pwrite(int fd, const void* buf, size_t n, long off) {
     ssize_t r = write(fd, buf, n);
     int e = errno;
     lseek(fd, cur, SEEK_SET);
+    if (r > 0) __atomic_fetch_add(&g_bionic_fs_writes, (uint64_t)r, __ATOMIC_RELAXED);
     return r >= 0 ? r : berr_host(e);
 }
 struct biovec {
@@ -340,12 +362,14 @@ static int b_fdatasync(int fd) { (void)fd; return 0; }
 static int b_ftruncate(int fd, long len) { return ftruncate(fd, len) == 0 ? 0 : berr_host(errno); }
 static int b_dup(int fd) {
     int r = dup(fd);
+    if (r >= 0 && r < 1024 && fd >= 0 && fd < 1024) g_fd_ino[r] = g_fd_ino[fd];
     return r >= 0 ? r : berr_host(errno);
 }
 static int b_dup2(int fd, int to) {
     // Keep nxlink stdout/stderr intact so guest logcat redirectors (e.g. libunienc_c) don't swallow host logs
     if (to == 1 || to == 2) return to;
     int r = dup2(fd, to);
+    if (r >= 0 && r < 1024 && fd >= 0 && fd < 1024) g_fd_ino[r] = g_fd_ino[fd];
     return r >= 0 ? r : berr_host(errno);
 }
 static int b_isatty(int fd) { (void)fd; return 0; }
@@ -379,7 +403,9 @@ static int b_fcntl(int fd, int cmd, long arg) {
         (void)h;
         return 0;
     }
-    case LF_GETLK: return 0;
+    case LF_GETLK:
+        if (arg) *(int16_t*)(uintptr_t)arg = 2; // Linux F_UNLCK = 2 (required by SQLite)
+        return 0;
     case LF_SETLK:
     case LF_SETLKW: return 0;
     case LF_DUPFD:
@@ -434,6 +460,7 @@ static int b_stat(const char* path, BStat* out) {
         return berr_host(errno);
     }
     to_bstat(&st, out);
+    if (!out->st_ino) out->st_ino = path_ino(host);
     return 0;
 }
 static int b_lstat(const char* path, BStat* out) { return b_stat(path, out); }
@@ -441,6 +468,7 @@ static int b_fstat(int fd, BStat* out) {
     struct stat st;
     if (fstat(fd, &st) != 0) return berr_host(errno);
     to_bstat(&st, out);
+    if (!out->st_ino) out->st_ino = (fd >= 0 && fd < 1024 && g_fd_ino[fd]) ? g_fd_ino[fd] : (uint64_t)(fd + 1);
     return 0;
 }
 static int b_fstatat(int dirfd, const char* path, BStat* out, int flags) {

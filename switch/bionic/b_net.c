@@ -274,8 +274,11 @@ static ssize_t b_sendto(int fd, const void* buf, size_t len, int flags, const vo
     return r >= 0 ? r : berr_host(errno);
 }
 
+uint64_t g_bionic_net_rx = 0;
+
 static ssize_t b_recv(int fd, void* buf, size_t len, int flags) {
     ssize_t r = recv(fd, buf, len, msg_flags_to_host(flags));
+    if (r > 0) __atomic_fetch_add(&g_bionic_net_rx, (uint64_t)r, __ATOMIC_RELAXED);
     return r >= 0 ? r : berr_host(errno);
 }
 

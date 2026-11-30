@@ -539,30 +539,51 @@ int bthread_sigsuspend(void) {
     return berr(L_EINTR);
 }
 
+#define SIG_POOL_MAX   32
+#define SIG_STACK_SIZE (64 * 1024)
+
 typedef struct SigHelperJob {
     Thread               thread;
     BThread*             target;
     int                  sig;
     void*                fn;
     ThreadContext        ctx;
-    struct SigHelperJob* next;
+    int                  state; // 0 = free, 1 = running, 2 = zombie (ready to join)
 } SigHelperJob;
 
-static SigHelperJob* g_sig_zombies;
-static Mutex g_sig_zombies_lock;
+static SigHelperJob g_sig_pool[SIG_POOL_MAX];
+static _Alignas(0x1000) uint8_t g_sig_stacks[SIG_POOL_MAX][SIG_STACK_SIZE];
+static Mutex g_sig_pool_lock;
 
 static void reap_sig_zombies(void) {
-    mutexLock(&g_sig_zombies_lock);
-    SigHelperJob* z = g_sig_zombies;
-    g_sig_zombies = NULL;
-    mutexUnlock(&g_sig_zombies_lock);
-    while (z) {
-        SigHelperJob* next = z->next;
-        threadWaitForExit(&z->thread);
-        threadClose(&z->thread);
-        free(z);
-        z = next;
+    mutexLock(&g_sig_pool_lock);
+    for (int i = 0; i < SIG_POOL_MAX; i++) {
+        if (g_sig_pool[i].state == 2) {
+            threadWaitForExit(&g_sig_pool[i].thread);
+            threadClose(&g_sig_pool[i].thread);
+            g_sig_pool[i].state = 0;
+        }
     }
+    mutexUnlock(&g_sig_pool_lock);
+}
+
+static SigHelperJob* alloc_sig_job(int* out_idx) {
+    mutexLock(&g_sig_pool_lock);
+    for (int i = 0; i < SIG_POOL_MAX; i++) {
+        if (g_sig_pool[i].state == 2) {
+            threadWaitForExit(&g_sig_pool[i].thread);
+            threadClose(&g_sig_pool[i].thread);
+            g_sig_pool[i].state = 0;
+        }
+        if (g_sig_pool[i].state == 0) {
+            g_sig_pool[i].state = 1;
+            *out_idx = i;
+            mutexUnlock(&g_sig_pool_lock);
+            return &g_sig_pool[i];
+        }
+    }
+    mutexUnlock(&g_sig_pool_lock);
+    return NULL;
 }
 
 static void sig_helper_entry(void* raw) {
@@ -609,10 +630,9 @@ static void sig_helper_entry(void* raw) {
     condvarWakeAll(&t->sig_cv);
     mutexUnlock(&t->sig_lock);
 
-    mutexLock(&g_sig_zombies_lock);
-    j->next = g_sig_zombies;
-    g_sig_zombies = j;
-    mutexUnlock(&g_sig_zombies_lock);
+    mutexLock(&g_sig_pool_lock);
+    j->state = 2; // zombie: ready to be joined & reused without touching heap
+    mutexUnlock(&g_sig_pool_lock);
 }
 
 static int b_pthread_kill(BThread* t, int sig) {
@@ -646,16 +666,20 @@ static int b_pthread_kill(BThread* t, int sig) {
     }
 
     // Target is running (e.g. Boehm GC sending SIGPWR to suspend):
-    Result rc = svcSetThreadActivity(t->nx_handle, ThreadActivity_Paused);
-    if (R_FAILED(rc)) {
-        mutexUnlock(&t->sig_lock);
-        return 0;
-    }
-    SigHelperJob* job = (SigHelperJob*)calloc(1, sizeof *job);
+    // Allocate job + static stack from pool (NEVER calls malloc/memalign while any thread is paused!).
+    int pool_idx = -1;
+    SigHelperJob* job = alloc_sig_job(&pool_idx);
     if (!job) {
-        svcSetThreadActivity(t->nx_handle, ThreadActivity_Runnable);
         mutexUnlock(&t->sig_lock);
         return L_EAGAIN;
+    }
+    Result rc = svcSetThreadActivity(t->nx_handle, ThreadActivity_Paused);
+    if (R_FAILED(rc)) {
+        mutexLock(&g_sig_pool_lock);
+        job->state = 0;
+        mutexUnlock(&g_sig_pool_lock);
+        mutexUnlock(&t->sig_lock);
+        return 0;
     }
     job->target = t;
     job->sig = sig;
@@ -667,13 +691,15 @@ static int b_pthread_kill(BThread* t, int sig) {
     t->sig_helper_done = false;
     mutexUnlock(&t->sig_lock);
 
-    rc = threadCreate(&job->thread, sig_helper_entry, job, NULL, 64 * 1024, 0x2B, -2);
+    rc = threadCreate(&job->thread, sig_helper_entry, job, g_sig_stacks[pool_idx], SIG_STACK_SIZE, 0x2B, -2);
     if (R_FAILED(rc) || R_FAILED(threadStart(&job->thread))) {
         mutexLock(&t->sig_lock);
         t->sig_paused = false;
         svcSetThreadActivity(t->nx_handle, ThreadActivity_Runnable);
         mutexUnlock(&t->sig_lock);
-        free(job);
+        mutexLock(&g_sig_pool_lock);
+        job->state = 0;
+        mutexUnlock(&g_sig_pool_lock);
         return L_EAGAIN;
     }
     return 0;
