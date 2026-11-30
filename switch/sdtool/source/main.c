@@ -3,6 +3,7 @@
 //   switch/sdtool.sh ls    sdmc:/atmosphere/crash_reports
 //   switch/sdtool.sh cat   sdmc:/atmosphere/contents/430000000000000B/config.cfg
 //   switch/sdtool.sh write sdmc:/path "text"          (replaces the file; \n in the text is a newline)
+//   switch/sdtool.sh newest sdmc:/dir                (cat the most recently written file in a folder)
 //   switch/sdtool.sh rm    sdmc:/path
 //   switch/sdtool.sh mkdir sdmc:/path
 //   switch/sdtool.sh mv    sdmc:/from sdmc:/to          (rename or move; refuses to replace an existing file)
@@ -24,6 +25,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static void do_ls(const char* path) {
@@ -205,6 +207,35 @@ static void do_httpbench(const char* host, const char* path, const char* size_st
     close(fd);
 }
 
+// cat the newest file in a folder (by mtime, then by name): one run reads the latest crash or error report
+static void do_newest(const char* dir) {
+    DIR* d = opendir(dir);
+    if (!d) {
+        printf("newest %s: %s\n", dir, strerror(errno));
+        return;
+    }
+    char best[1024] = "";
+    time_t best_t = 0;
+    struct dirent* e;
+    while ((e = readdir(d))) {
+        char full[1024];
+        snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
+        struct stat st;
+        if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        if (!best[0] || st.st_mtime > best_t || (st.st_mtime == best_t && strcmp(full, best) > 0)) {
+            best_t = st.st_mtime;
+            snprintf(best, sizeof best, "%s", full);
+        }
+    }
+    closedir(d);
+    if (!best[0]) {
+        printf("newest %s: no files\n", dir);
+        return;
+    }
+    printf("== %s\n", best);
+    do_cat(best);
+}
+
 static void do_recv(const char* port_str, const char* path) {
     int port = atoi(port_str);
     if (port <= 0 || port > 65535) {
@@ -288,6 +319,9 @@ int main(int argc, char** argv) {
             used = 2;
         } else if (!strcmp(cmd, "cat")) {
             do_cat(a);
+            used = 2;
+        } else if (!strcmp(cmd, "newest")) {
+            do_newest(a);
             used = 2;
         } else if (!strcmp(cmd, "write")) {
             do_write(a, b);

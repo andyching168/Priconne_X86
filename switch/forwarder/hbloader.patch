@@ -1,0 +1,26 @@
+diff --git a/source/main.c b/source/main.c
+index 78e4502..b4de7b9 100644
+--- a/source/main.c
++++ b/source/main.c
+@@ -3,7 +3,8 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ 
+-#define DEFAULT_NRO "sdmc:/hbmenu.nro"
++// Priconne_X86 forwarder: launch m4 straight away, and close (back to HOME) when it exits
++#define DEFAULT_NRO "sdmc:/switch/m4_unity/m4_unity.nro"
+ 
+ const char g_noticeText[] =
+     "nx-hbloader " VERSION "\0"
+@@ -351,6 +352,11 @@ void loadNro(void)
+         g_nroAddr = g_nroSize = 0;
+     }
+ 
++    static bool s_launched;
++    if (g_nextNroPath[0] == '\0' && s_launched)
++        svcExitProcess(); // m4 exited without chaining another NRO: do not start it again
++    s_launched = true;
++
+     if (g_nextNroPath[0] == '\0')
+     {
+         memcpy(g_nextNroPath, DEFAULT_NRO, sizeof(DEFAULT_NRO));
