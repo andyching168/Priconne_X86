@@ -610,12 +610,40 @@ static void start_sig_pool(void) {
 
 // world-stop time for b_prof.c: from the first thread paused to the last one resumed
 static int g_paused_now;
-static uint64_t g_stw_start;
+static uint64_t g_stw_start, g_stw_last_pause, g_stw_first_wake;
+static int g_stw_npaused, g_stw_collector;
+BionicStwRecord g_bionic_stw_ring[64];
+uint32_t g_bionic_stw_ring_head;
 static void stw_paused(void) {
-    if (__atomic_fetch_add(&g_paused_now, 1, __ATOMIC_ACQ_REL) == 0) g_stw_start = armGetSystemTick();
+    uint64_t now = armGetSystemTick();
+    if (__atomic_fetch_add(&g_paused_now, 1, __ATOMIC_ACQ_REL) == 0) {
+        g_stw_start = now;
+        g_stw_first_wake = 0;
+        g_stw_npaused = 0;
+        g_stw_collector = bthread_self()->tid;
+    }
+    g_stw_last_pause = now;
+    g_stw_npaused++;
+}
+// whether Boehm GC (or Unity's liveness pass) has guest threads stopped right now (m4's CPU boost watches it)
+bool bionic_world_stopped(void) { return __atomic_load_n(&g_paused_now, __ATOMIC_ACQUIRE) > 0; }
+
+static void stw_waking(void) {
+    if (!g_stw_first_wake) g_stw_first_wake = armGetSystemTick();
 }
 static void stw_resumed(void) {
     if (__atomic_sub_fetch(&g_paused_now, 1, __ATOMIC_ACQ_REL) == 0 && g_bionic_prof) {
+        uint64_t end = armGetSystemTick();
+        uint64_t wake = g_stw_first_wake ? g_stw_first_wake : end;
+        BionicStwRecord r = {
+            .start_ms = armTicksToNs(g_stw_start) / 1000000ull,
+            .suspend_us = (uint32_t)(armTicksToNs(g_stw_last_pause - g_stw_start) / 1000),
+            .mark_us = (uint32_t)(armTicksToNs(wake - g_stw_last_pause) / 1000),
+            .resume_us = (uint32_t)(armTicksToNs(end - wake) / 1000),
+            .threads = (uint16_t)g_stw_npaused,
+            .collector = g_stw_collector,
+        };
+        g_bionic_stw_ring[__atomic_fetch_add(&g_bionic_stw_ring_head, 1, __ATOMIC_ACQ_REL) % 64] = r;
         __atomic_add_fetch(&g_bionic_prof_stw_count, 1, __ATOMIC_RELAXED);
         __atomic_add_fetch(&g_bionic_prof_stw_ns, armTicksToNs(armGetSystemTick() - g_stw_start), __ATOMIC_RELAXED);
     }
@@ -697,6 +725,7 @@ static int b_pthread_kill(BThread* t, int sig) {
     mutexLock(&t->sig_lock);
     if (t->sig_paused) {
         // Target is already paused in sigsuspend (e.g. Boehm GC sending SIGXCPU to resume):
+        stw_waking();
         t->sig_wake_sig = sig;
         condvarWakeAll(&t->sig_cv);
         while (!t->sig_helper_done) {

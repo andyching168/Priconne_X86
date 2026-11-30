@@ -202,6 +202,16 @@ static void prof_main(void* arg) {
             so_foreach(mod_print, NULL);
         }
         sample_all(ms);
+        // world stops over 20 ms: G <start ms> <threads> <collector tid> suspend <us> mark <us> resume <us>
+        static uint32_t seen;
+        uint32_t head = __atomic_load_n(&g_bionic_stw_ring_head, __ATOMIC_ACQUIRE);
+        if (head - seen > 64) seen = head - 64;
+        for (; seen != head; seen++) {
+            BionicStwRecord r = g_bionic_stw_ring[seen % 64];
+            if (r.suspend_us + r.mark_us + r.resume_us >= 20000)
+                out("G %llu %u t%d suspend %u mark %u resume %u\n", (unsigned long long)r.start_ms, r.threads,
+                    r.collector, r.suspend_us, r.mark_us, r.resume_us);
+        }
         if (ns >= next_report) {
             report(ms);
             next_report = ns + REPORT_NS;

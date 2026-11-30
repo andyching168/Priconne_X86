@@ -117,6 +117,15 @@ enum { BPROF_OPEN, BPROF_STAT, BPROF_READ, BPROF_OPENDIR, BPROF_READDIR, BPROF_W
 extern bool g_bionic_prof;
 extern BionicProfCounter g_bionic_prof_fs[BPROF_FS_KINDS];
 extern uint64_t g_bionic_prof_stw_count, g_bionic_prof_stw_ns;
+// one Boehm GC world stop, split in phases (b_thread.c writes, b_prof.c prints)
+typedef struct {
+    uint64_t start_ms;
+    uint32_t suspend_us, mark_us, resume_us; // first pause..last pause, ..first wake, ..last resume
+    uint16_t threads;
+    int collector;
+} BionicStwRecord;
+extern BionicStwRecord g_bionic_stw_ring[64];
+extern uint32_t g_bionic_stw_ring_head;
 // open/stat time by the folder under files/ they name (bionic_host_path classifies; b_open/b_stat add)
 enum { BPROF_DIR_A, BPROF_DIR_V, BPROF_DIR_S, BPROF_DIR_B, BPROF_DIR_M, BPROF_DIR_MANIFEST, BPROF_DIR_OTHER, BPROF_DIRS };
 extern BionicProfCounter g_bionic_prof_dir[2][BPROF_DIRS]; // [0] open, [1] stat

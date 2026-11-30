@@ -40,3 +40,6 @@ bool bionic_host_path(const char* guest, char* out, size_t size);
 int bionic_errno_to_linux(int host);
 int bionic_errno_from_linux(int linux_errno);
 int* bionic_errno_slot(void);
+
+// whether a Boehm GC world stop (a collection or Unity's liveness pass) has guest threads paused right now
+bool bionic_world_stopped(void);
