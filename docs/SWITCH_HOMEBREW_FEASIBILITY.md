@@ -120,7 +120,7 @@ recompiler 留作 fallback，用在除錯（單步、trace）或真的需要模�
 
 1. **M0 – NVK smoke test** ✅（2026-11-30，實機，title takeover 模式，`switch/nvk_smoke`）：結果見下方。
 2. **M1 – 原生 loader** ✅（2026-11-30，實機，`switch/m1_loader`）：通用的 Horizon .so loader 加上 bionic TLS。結果見下方。
-   **M1b**（尚未開始）：import 經 thunk 接到 ScarletNX 的 `hle_*`，處理 ABI 不同的函式（FILE*、pthread、stat 等）。
+   **M1b** ✅（2026-11-30，實機）：原生 bionic 相容層 `switch/bionic/`。結果見下方「M1b 實測結果」。
 3. **M2 – GLES 三角形**：NDK 編的 GLES3 小程式，走 `gles2*.c` → NVK。
 4. **M3 – jni_fake no_std**：先在 Linux 上以 `no_std` 編譯通過，再交叉編到 Switch。
 5. **M4 – Unity 6 開機**，畫面到 Cygames splash。
@@ -184,6 +184,83 @@ loader（`switch/m1_loader/source/so_loader.c`）的做法：
   - 其他
 - **ScarletNX 的 bridge 原始碼裡已經有其中 365 個（77%）的名字**，這些就是 M1b 要接 thunk 的對象。
 - **剩下 110 個**以這幾類為主：mediandk（`AMediaCodec`/`AMediaExtractor`）、`AHardwareBuffer`、`ASensor`、`*_l` 系列的 locale 函式、`wcsto*`、`timer_create`、`getifaddrs`。
+
+### M1b 實測結果：原生 bionic 相容層
+
+**方向調整**：原本打算用 thunk 接 ScarletNX 的 `hle_*`，但沒有這樣做，改成自己寫一層原生的 bionic 相容層（`switch/bionic/`，MIT）。原因有兩個：
+
+- ScarletNX 的 HLE handler 簽名是 `(CPU*, data)`。只要遇到需要回頭呼叫 guest 的地方（`qsort` 的比較函式、執行緒入口、`pthread_once`、各種 callback），都要經過 recompiler 的 dispatch loop。原生直跑時 guest 的函式指標本身就能直接呼叫，用 thunk 等於把這些路徑全部重寫一次。
+- 它還會一併拖進 gnuabi kernel、網路堆疊、volk 這些依賴。
+
+ScarletNX 處理的各種 ABI 差異（結構佈局、errno、flag、`rand` 序列等）仍然拿來當參考。
+
+這一層共 **675 個 symbol**，分成三類：
+
+- **直接用 newlib 的**：ABI 本來就一致的函式，像字串、ctype、寬字元、libm、setjmp、zlib。
+- **自己寫的 shim**，處理 ABI 不同的地方：
+  - **errno**：guest 有自己的 errno slot，數值用 Linux 的編號（newlib 從 35 開始就不一樣）。
+  - **pthread**：mutex、cond、rwlock、sem 直接放在 bionic 原本的大小裡，用 libnx 的物件實作，所以 bionic 的靜態初始化（全 0、`0x4000`）可以直接用。執行緒用 libnx thread，依序分配到三個核心。futex 用 `svcWaitForAddress`／`svcSignalToAddress` 實作。
+  - **stdio**：處理 `__sF` 和 `stdout`／`stderr` 這幾個資料 symbol。
+  - **檔案**：
+    - 路徑對應到 root 目錄。
+    - open 和 fcntl 的 flag 從 Linux 的值轉成 newlib 的值。
+    - `struct stat`、`dirent`、`statfs` 改用 bionic 的佈局。
+    - `/proc/self/{cmdline,status,maps}`、`/proc/cpuinfo`、`/sys/.../cpu*` 這些檔案由這一層自己產生內容。
+  - **時間**：clock id 轉成 Linux 的編號，`struct tm` 用 56 bytes 的版本，時區從主機的位置設定取得。
+  - **mmap**：用 heap 模擬。
+  - **dl\***：建在 so_loader 上，包含 `dladdr` 和 `dl_iterate_phdr`。
+  - **auxv**：回報沒有 LSE、沒有 CPUID。
+  - **其他**：Linux 編號的 sysconf、system property、liblog、`__cxa_atexit`、locale、FORTIFY 的 `_chk` 系列、`process_vm_readv`。
+  - **`rand`**：照 bionic（NetBSD）的序列實作。
+- **明確失敗的 stub**：網路、pipe、timer、fork 等目前還不支援的功能，直接回傳錯誤，不會回傳 0 讓 guest 以為成功。
+
+**實機 42/42 PASS**。M1 原有的項目全部通過，另外新增的 17 項 bionic 測試如下：
+
+| 測試項目 | 內容 | 結果 |
+| --- | --- | --- |
+| guest_threads | 4 條執行緒 × 2 萬次加鎖累加，加上 key destructor 和 once | 251 ms |
+| guest_recursive | bionic 靜態遞迴 mutex 的初始化值 | — |
+| guest_sem | sem 的等待與喚醒 | — |
+| guest_tids | gettid 和 pthread_self | — |
+| guest_files | 建檔、`stat`、`readdir`、`read`、`unlink`；`ENOTEMPTY`（39）和 `ENOENT`（2）轉換正確 | — |
+| guest_streams | `stdout`／`stderr` | — |
+| guest_mmap | 含 `MAP_FIXED`、`MADV_DONTNEED` | — |
+| guest_dl | `dlopen`／`dlsym`／`dladdr`／`dl_iterate_phdr`；`libvulkan.so` 刻意找不到 | — |
+| guest_system | auxv、sysconf、property、`strerror(110)`、fnmatch | — |
+| guest_rand | `srand(1)` 後的序列和 bionic／glibc 一致（1804289383、846930886、1681692777） | — |
+| guest_futex | 值不符時回 `EAGAIN`、逾時回 `ETIMEDOUT` | — |
+| guest_setjmp | setjmp／longjmp | — |
+| guest_proc | `/proc/self/cmdline`、`/proc/cpuinfo` | — |
+| guest_cond_timeout | `pthread_cond_timedwait` 逾時回 110 | 實際等了 50 ms |
+| guest_time | `usleep` 和 `localtime` | localtime 顯示 CST +8 |
+| imports resolved | 所有 import 都有解析到 | — |
+| guest errno | guest 有自己的 errno | — |
+
+**遊戲的 .so 還剩多少未解析 import**（括號內是加上這層之前的數字）：
+
+| 檔案 | 現在 | 之前 |
+| --- | ---: | ---: |
+| libmain | **0** | 7 |
+| libil2cpp | **3** | 247 |
+| libnative | **2** | 149 |
+| libsigner | **1** | 56 |
+| libunienc_c | 4 | 60 |
+| libcri_ware_unity | 45 | 144 |
+| libunity | 94 | 360 |
+
+全部 .so 合計，原本 475 個不重複的未解析 symbol，這一層解決了 **363 個**。剩下 **112 個全部屬於後面已排定的里程碑**：
+
+- M2（EGL/GLES）：35 個
+- M4（libandroid：`ANativeWindow`、`AAsset`、`ALooper`、`AInput` 等）：40 個
+- M5（mediandk、OpenSL、網路）：37 個
+
+逐一的對照在 `docs/switch_unresolved_imports.tsv` 的 `after_m1b` 欄。
+
+**已知的限制**，留到 M4 處理：
+
+- **GC 的 stop-the-world**：`pthread_kill` 只會記錄，signal 不會真的送出去。il2cpp 的 Boehm GC 要暫停其他執行緒時需要 signal，到時要改用 `svcSetThreadActivity` 加上 `svcGetThreadContext3` 來做。
+- **mmap 會直接佔用實體記憶體**：Horizon 沒有 lazy commit，大塊的 `PROT_NONE` 預留會真的吃掉記憶體。
+- **time zone**：目前只算出固定的時差，沒有處理日光節約時間。
 
 ### 開發迴圈（實際用起來的樣子）
 

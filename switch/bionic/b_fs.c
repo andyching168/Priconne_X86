@@ -1,0 +1,670 @@
+// SPDX-License-Identifier: MIT
+// Files: the guest's paths under BionicConfig.root, Linux's open flags and fcntl commands, bionic's struct stat /
+// dirent / statfs, and the /proc and /sys files an Android process reads about itself, made up here.
+#include "bionic_internal.h"
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+// ---- paths ----
+
+static char g_cwd[512] = "/";
+static Mutex g_cwd_lock;
+
+// an absolute guest path with "." and ".." resolved
+static bool guest_abs(const char* in, char* out, size_t size) {
+    char tmp[1024];
+    if (in[0] == '/') {
+        snprintf(tmp, sizeof tmp, "%s", in);
+    } else {
+        mutexLock(&g_cwd_lock);
+        snprintf(tmp, sizeof tmp, "%s/%s", g_cwd, in);
+        mutexUnlock(&g_cwd_lock);
+    }
+    size_t o = 0;
+    out[o++] = '/';
+    for (char* p = tmp; *p;) {
+        while (*p == '/') p++;
+        char* seg = p;
+        while (*p && *p != '/') p++;
+        size_t len = (size_t)(p - seg);
+        if (!len || (len == 1 && seg[0] == '.')) continue;
+        if (len == 2 && seg[0] == '.' && seg[1] == '.') {
+            if (o > 1) {
+                o--;
+                while (o > 1 && out[o - 1] != '/') o--;
+            }
+            continue;
+        }
+        if (o > 1 && out[o - 1] != '/') out[o++] = '/';
+        if (o + len + 1 >= size) return false;
+        memcpy(out + o, seg, len);
+        o += len;
+    }
+    if (o > 1 && out[o - 1] == '/') o--;
+    out[o] = 0;
+    return true;
+}
+
+bool bionic_host_path(const char* guest, char* out, size_t size) {
+    if (!strncmp(guest, "sdmc:", 5)) { // a host path the layer handed out itself
+        snprintf(out, size, "%s", guest);
+        return true;
+    }
+    char abs[1024];
+    if (!guest_abs(guest, abs, sizeof abs)) return false;
+    int n = snprintf(out, size, "%s%s", g_bionic.root, abs[1] ? abs : "");
+    return n > 0 && (size_t)n < size;
+}
+
+static void mkdirs(const char* host_dir) {
+    char p[512];
+    snprintf(p, sizeof p, "%s", host_dir);
+    for (char* s = strchr(p + 6, '/'); s; s = strchr(s + 1, '/')) {
+        *s = 0;
+        mkdir(p, 0777);
+        *s = '/';
+    }
+    mkdir(p, 0777);
+}
+
+// ---- made-up /proc and /sys files ----
+
+static int maps_line(SoModule* m, void* ctx) {
+    char* buf = ((char**)ctx)[0];
+    size_t* len = (size_t*)((char**)ctx)[1];
+    const SoInfo* i = so_info(m);
+    *len += snprintf(buf + *len, 16384 - *len, "%010llx-%010llx r-xp 00000000 fd:00 0  /data/app/%s/lib/arm64/%s\n",
+                     (unsigned long long)i->base, (unsigned long long)(i->base + i->span), g_bionic.package,
+                     so_name(m));
+    return *len > 16000;
+}
+
+// the contents of a made-up file, or NULL for a path that is a real one
+static char* synth_file(const char* abs, size_t* out_len) {
+    static const char cpu_one[] = "processor\t: %d\nBogoMIPS\t: 38.40\nFeatures\t: fp asimd evtstrm aes pmull sha1 sha2 "
+                                  "crc32\nCPU implementer\t: 0x41\nCPU architecture: 8\nCPU variant\t: 0x1\nCPU part\t: "
+                                  "0xd07\nCPU revision\t: 1\n\n";
+    char* buf = calloc(1, 16384);
+    size_t len = 0;
+    if (!strcmp(abs, "/proc/self/cmdline") || !strcmp(abs, "/proc/4242/cmdline")) {
+        len = (size_t)snprintf(buf, 16384, "%s", g_bionic.package) + 1;
+    } else if (!strcmp(abs, "/proc/self/status") || !strcmp(abs, "/proc/4242/status")) {
+        len = (size_t)snprintf(buf, 16384,
+                               "Name:\t%.15s\nState:\tR (running)\nTgid:\t4242\nPid:\t4242\nPPid:\t1\nTracerPid:\t0\n"
+                               "Uid:\t10123\t10123\t10123\t10123\nGid:\t10123\t10123\t10123\t10123\nThreads:\t8\n"
+                               "VmRSS:\t524288 kB\n",
+                               g_bionic.package);
+    } else if (!strcmp(abs, "/proc/self/comm")) {
+        len = (size_t)snprintf(buf, 16384, "%.15s\n", g_bionic.package);
+    } else if (!strcmp(abs, "/proc/self/maps") || !strcmp(abs, "/proc/4242/maps")) {
+        void* ctx[2] = {buf, &len};
+        so_foreach(maps_line, ctx);
+    } else if (!strcmp(abs, "/proc/self/stat")) {
+        len = (size_t)snprintf(buf, 16384, "4242 (%.15s) R 1 4242 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 8 0 0 0 0\n",
+                               g_bionic.package);
+    } else if (!strcmp(abs, "/proc/cpuinfo")) {
+        for (int i = 0; i < 3; i++) len += snprintf(buf + len, 16384 - len, cpu_one, i);
+        len += snprintf(buf + len, 16384 - len, "Hardware\t: Nintendo Switch (Tegra X1)\n");
+    } else if (!strcmp(abs, "/proc/meminfo")) {
+        u64 total = 0, used = 0;
+        svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+        svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+        len = (size_t)snprintf(buf, 16384, "MemTotal:       %llu kB\nMemFree:        %llu kB\nMemAvailable:   %llu kB\n",
+                               (unsigned long long)(total >> 10), (unsigned long long)((total - used) >> 10),
+                               (unsigned long long)((total - used) >> 10));
+    } else if (!strcmp(abs, "/sys/devices/system/cpu/possible") || !strcmp(abs, "/sys/devices/system/cpu/present") ||
+               !strcmp(abs, "/sys/devices/system/cpu/online")) {
+        len = (size_t)snprintf(buf, 16384, "0-2\n");
+    } else if (!strncmp(abs, "/sys/devices/system/cpu/cpu", 27) && strstr(abs, "/cpufreq/")) {
+        len = (size_t)snprintf(buf, 16384, "%s\n", strstr(abs, "min_freq") ? "1020000" : "1785000");
+    } else if (!strcmp(abs, "/proc/sys/kernel/random/boot_id")) {
+        len = (size_t)snprintf(buf, 16384, "6f8a43c1-7b1e-4c3e-9a21-2f5d8e9b0a17\n");
+    } else {
+        free(buf);
+        return NULL;
+    }
+    *out_len = len;
+    return buf;
+}
+
+static bool is_random_dev(const char* abs) { return !strcmp(abs, "/dev/urandom") || !strcmp(abs, "/dev/random"); }
+
+// a host file with the made-up contents, opened: newlib's fds and FILEs need a real file behind them
+static bool synth_host_file(const char* abs, char* host, size_t size) {
+    size_t len = 0;
+    char* data = NULL;
+    if (is_random_dev(abs)) {
+        len = 1 << 16;
+        data = malloc(len);
+        randomGet(data, len);
+    } else if (!strcmp(abs, "/dev/null")) {
+        data = calloc(1, 1);
+    } else {
+        data = synth_file(abs, &len);
+    }
+    if (!data) return false;
+    char name[128];
+    snprintf(name, sizeof name, "%s", abs + 1);
+    for (char* p = name; *p; p++)
+        if (*p == '/') *p = '_';
+    char dir[512];
+    snprintf(dir, sizeof dir, "%s/.bionic_synth", g_bionic.root);
+    mkdirs(dir);
+    snprintf(host, size, "%s/%s.%d", dir, name, bthread_self()->tid);
+    FILE* f = fopen(host, "wb");
+    if (f) {
+        fwrite(data, 1, len, f);
+        fclose(f);
+    }
+    free(data);
+    return f != NULL;
+}
+
+// the host path to open for a guest path: a made-up file's, or the path under the root
+static bool open_path(const char* guest, char* host, size_t size) {
+    char abs[1024];
+    if (strncmp(guest, "sdmc:", 5) && guest_abs(guest, abs, sizeof abs) &&
+        (!strncmp(abs, "/proc/", 6) || !strncmp(abs, "/sys/", 5) || !strncmp(abs, "/dev/", 5)) &&
+        synth_host_file(abs, host, size))
+        return true;
+    return bionic_host_path(guest, host, size);
+}
+
+FILE* bfopen_host(const char* guest, const char* mode) {
+    char host[512];
+    if (!open_path(guest, host, sizeof host)) {
+        errno = ENOENT;
+        return NULL;
+    }
+    return fopen(host, mode);
+}
+
+// ---- open flags (AArch64 Linux) ----
+
+enum {
+    LO_WRONLY = 01, LO_RDWR = 02, LO_CREAT = 0100, LO_EXCL = 0200, LO_NOCTTY = 0400, LO_TRUNC = 01000,
+    LO_APPEND = 02000, LO_NONBLOCK = 04000, LO_DIRECTORY = 040000, LO_CLOEXEC = 02000000,
+};
+
+static int flags_to_host(int f) {
+    int h = (f & LO_RDWR) ? O_RDWR : (f & LO_WRONLY) ? O_WRONLY : O_RDONLY;
+    if (f & LO_CREAT) h |= O_CREAT;
+    if (f & LO_EXCL) h |= O_EXCL;
+    if (f & LO_TRUNC) h |= O_TRUNC;
+    if (f & LO_APPEND) h |= O_APPEND;
+    if (f & LO_NONBLOCK) h |= O_NONBLOCK;
+    return h;
+}
+
+static int flags_to_linux(int h) {
+    int acc = h & O_ACCMODE;
+    int f = acc == O_RDWR ? LO_RDWR : acc == O_WRONLY ? LO_WRONLY : 0;
+    if (h & O_APPEND) f |= LO_APPEND;
+    if (h & O_NONBLOCK) f |= LO_NONBLOCK;
+    return f;
+}
+
+static int b_open(const char* path, int flags, int mode) {
+    char host[512];
+    if (!open_path(path, host, sizeof host)) return berr(L_ENOENT);
+    if (flags & LO_DIRECTORY) {
+        struct stat st;
+        if (stat(host, &st) != 0) return berr_host(errno);
+        if (!S_ISDIR(st.st_mode)) return berr(L_ENOTDIR);
+    }
+    int fd = open(host, flags_to_host(flags), mode);
+    return fd >= 0 ? fd : berr_host(errno);
+}
+static int b___open_2(const char* path, int flags) { return b_open(path, flags, 0); }
+static int b_openat(int dirfd, const char* path, int flags, int mode) {
+    (void)dirfd; // AT_FDCWD or an absolute path: the only uses the layer sees
+    return b_open(path, flags, mode);
+}
+static int b_creat(const char* path, int mode) { return b_open(path, LO_WRONLY | LO_CREAT | LO_TRUNC, mode); }
+
+static int b_close(int fd) { return close(fd) == 0 ? 0 : berr_host(errno); }
+static ssize_t b_read(int fd, void* buf, size_t n) {
+    ssize_t r = read(fd, buf, n);
+    return r >= 0 ? r : berr_host(errno);
+}
+static ssize_t b_write(int fd, const void* buf, size_t n) {
+    ssize_t r = write(fd, buf, n);
+    return r >= 0 ? r : berr_host(errno);
+}
+static long b_lseek(int fd, long off, int whence) {
+    off_t r = lseek(fd, off, whence);
+    return r >= 0 ? r : berr_host(errno);
+}
+static ssize_t b_pread(int fd, void* buf, size_t n, long off) {
+    off_t cur = lseek(fd, 0, SEEK_CUR);
+    if (cur < 0 || lseek(fd, off, SEEK_SET) < 0) return berr_host(errno);
+    ssize_t r = read(fd, buf, n);
+    int e = errno;
+    lseek(fd, cur, SEEK_SET);
+    return r >= 0 ? r : berr_host(e);
+}
+static ssize_t b_pwrite(int fd, const void* buf, size_t n, long off) {
+    off_t cur = lseek(fd, 0, SEEK_CUR);
+    if (cur < 0 || lseek(fd, off, SEEK_SET) < 0) return berr_host(errno);
+    ssize_t r = write(fd, buf, n);
+    int e = errno;
+    lseek(fd, cur, SEEK_SET);
+    return r >= 0 ? r : berr_host(e);
+}
+struct biovec {
+    void* base;
+    size_t len;
+};
+static ssize_t b_writev(int fd, const struct biovec* iov, int n) {
+    ssize_t total = 0;
+    for (int i = 0; i < n; i++) {
+        ssize_t r = write(fd, iov[i].base, iov[i].len);
+        if (r < 0) return total ? total : berr_host(errno);
+        total += r;
+        if ((size_t)r < iov[i].len) break;
+    }
+    return total;
+}
+static ssize_t b_readv(int fd, const struct biovec* iov, int n) {
+    ssize_t total = 0;
+    for (int i = 0; i < n; i++) {
+        ssize_t r = read(fd, iov[i].base, iov[i].len);
+        if (r < 0) return total ? total : berr_host(errno);
+        total += r;
+        if ((size_t)r < iov[i].len) break;
+    }
+    return total;
+}
+static ssize_t b_sendfile(int out, int in, long* off, size_t count) {
+    char buf[16384];
+    size_t done = 0;
+    off_t cur = 0;
+    if (off) {
+        cur = lseek(in, 0, SEEK_CUR);
+        lseek(in, *off, SEEK_SET);
+    }
+    while (done < count) {
+        size_t want = count - done < sizeof buf ? count - done : sizeof buf;
+        ssize_t r = read(in, buf, want);
+        if (r < 0) return done ? (ssize_t)done : berr_host(errno);
+        if (!r) break;
+        ssize_t w = write(out, buf, (size_t)r);
+        if (w < 0) return done ? (ssize_t)done : berr_host(errno);
+        done += (size_t)w;
+        if (w < r) break;
+    }
+    if (off) {
+        *off += (long)done;
+        lseek(in, cur, SEEK_SET);
+    }
+    return (ssize_t)done;
+}
+static int b_fsync(int fd) { (void)fd; return 0; }
+static int b_fdatasync(int fd) { (void)fd; return 0; }
+static int b_ftruncate(int fd, long len) { return ftruncate(fd, len) == 0 ? 0 : berr_host(errno); }
+static int b_dup(int fd) {
+    int r = dup(fd);
+    return r >= 0 ? r : berr_host(errno);
+}
+static int b_dup2(int fd, int to) {
+    int r = dup2(fd, to);
+    return r >= 0 ? r : berr_host(errno);
+}
+static int b_isatty(int fd) { (void)fd; return 0; }
+static int b_flock(int fd, int op) { (void)fd; (void)op; return 0; }
+static int b_umask(int m) { (void)m; return 022; }
+static int b_ioctl(int fd, unsigned long req, void* arg) {
+    (void)fd; (void)req; (void)arg;
+    return berr(L_ENOTTY);
+}
+
+enum { LF_DUPFD = 0, LF_GETFD = 1, LF_SETFD = 2, LF_GETFL = 3, LF_SETFL = 4, LF_GETLK = 5, LF_SETLK = 6,
+       LF_SETLKW = 7, LF_DUPFD_CLOEXEC = 1030 };
+static int b_fcntl(int fd, int cmd, long arg) {
+    switch (cmd) {
+    case LF_GETFD: return 0;
+    case LF_SETFD: return 0;
+    case LF_GETFL: {
+        int h = fcntl(fd, F_GETFL);
+        return h >= 0 ? flags_to_linux(h) : LO_RDWR;
+    }
+    case LF_SETFL: {
+        int h = fcntl(fd, F_SETFL, flags_to_host((int)arg | LO_RDWR) & ~O_ACCMODE);
+        (void)h;
+        return 0;
+    }
+    case LF_GETLK: return 0;
+    case LF_SETLK:
+    case LF_SETLKW: return 0;
+    case LF_DUPFD:
+    case LF_DUPFD_CLOEXEC: return b_dup(fd);
+    }
+    return berr(L_EINVAL);
+}
+
+// ---- stat ----
+
+typedef struct {
+    uint64_t st_dev, st_ino;
+    uint32_t st_mode, st_nlink, st_uid, st_gid;
+    uint64_t st_rdev, pad1;
+    int64_t st_size;
+    int32_t st_blksize, pad2;
+    int64_t st_blocks;
+    struct timespec st_atim, st_mtim, st_ctim;
+    uint32_t unused4, unused5;
+} BStat;
+_Static_assert(sizeof(BStat) == 128, "bionic's AArch64 struct stat is 128 bytes");
+
+static void to_bstat(const struct stat* h, BStat* b) {
+    memset(b, 0, sizeof *b);
+    b->st_dev = h->st_dev;
+    b->st_ino = h->st_ino;
+    b->st_mode = h->st_mode;
+    b->st_nlink = h->st_nlink ? h->st_nlink : 1;
+    b->st_uid = 10123;
+    b->st_gid = 10123;
+    b->st_size = h->st_size;
+    b->st_blksize = 4096;
+    b->st_blocks = (h->st_size + 511) / 512;
+    b->st_atim.tv_sec = h->st_atime;
+    b->st_mtim.tv_sec = h->st_mtime;
+    b->st_ctim.tv_sec = h->st_ctime;
+}
+
+static int b_stat(const char* path, BStat* out) {
+    char host[512];
+    struct stat st;
+    if (!open_path(path, host, sizeof host)) return berr(L_ENOENT);
+    if (stat(host, &st) != 0) {
+        // the root of the fake filesystem and its standard folders exist even before anything was written there
+        char abs[1024];
+        if (guest_abs(path, abs, sizeof abs) && (!strcmp(abs, "/") || !strcmp(abs, "/data") || !strcmp(abs, "/sdcard"))) {
+            memset(out, 0, sizeof *out);
+            out->st_mode = S_IFDIR | 0771;
+            out->st_nlink = 2;
+            return 0;
+        }
+        return berr_host(errno);
+    }
+    to_bstat(&st, out);
+    return 0;
+}
+static int b_lstat(const char* path, BStat* out) { return b_stat(path, out); }
+static int b_fstat(int fd, BStat* out) {
+    struct stat st;
+    if (fstat(fd, &st) != 0) return berr_host(errno);
+    to_bstat(&st, out);
+    return 0;
+}
+static int b_fstatat(int dirfd, const char* path, BStat* out, int flags) {
+    (void)dirfd; (void)flags;
+    return b_stat(path, out);
+}
+
+static int b_access(const char* path, int mode) {
+    BStat st;
+    (void)mode;
+    return b_stat(path, &st);
+}
+static int b_faccessat(int dirfd, const char* path, int mode, int flags) {
+    (void)dirfd; (void)flags;
+    return b_access(path, mode);
+}
+
+#define PATH_OP(name, call)                                                  \
+    static int b_##name(const char* path) {                                  \
+        char host[512];                                                      \
+        if (!bionic_host_path(path, host, sizeof host)) return berr(L_ENOENT); \
+        return (call) == 0 ? 0 : berr_host(errno);                           \
+    }
+PATH_OP(unlink, unlink(host))
+
+// Linux refuses a directory that isn't empty; FAT through libnx may not, or says so with another error
+static int b_rmdir(const char* path) {
+    char host[512];
+    if (!bionic_host_path(path, host, sizeof host)) return berr(L_ENOENT);
+    DIR* d = opendir(host);
+    if (!d) return berr_host(errno);
+    struct dirent* e;
+    bool empty = true;
+    while ((e = readdir(d)))
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) {
+            empty = false;
+            break;
+        }
+    closedir(d);
+    if (!empty) return berr(L_ENOTEMPTY);
+    return rmdir(host) == 0 ? 0 : berr_host(errno);
+}
+
+static int b_mkdir(const char* path, int mode) {
+    char host[512];
+    if (!bionic_host_path(path, host, sizeof host)) return berr(L_ENOENT);
+    if (mkdir(host, mode) == 0) return 0;
+    if (errno == ENOENT) { // the root's own folders may not exist yet: make the parents, as Android has them
+        char parent[512];
+        snprintf(parent, sizeof parent, "%s", host);
+        char* slash = strrchr(parent, '/');
+        if (slash && slash > parent + 6) {
+            *slash = 0;
+            mkdirs(parent);
+            if (mkdir(host, mode) == 0) return 0;
+        }
+    }
+    return berr_host(errno);
+}
+static int b_chmod(const char* p, int m) { (void)m; BStat st; return b_stat(p, &st); }
+static int b_fchmod(int fd, int m) { (void)fd; (void)m; return 0; }
+static int b_fchown(int fd, int u, int g) { (void)fd; (void)u; (void)g; return 0; }
+static int b_chown(const char* p, int u, int g) { (void)p; (void)u; (void)g; return 0; }
+static int b_utime(const char* p, const void* t) { (void)t; BStat st; return b_stat(p, &st); }
+static int b_utimes(const char* p, const void* t) { (void)t; BStat st; return b_stat(p, &st); }
+static int b_futimens(int fd, const void* t) { (void)fd; (void)t; return 0; }
+static int b_utimensat(int d, const char* p, const void* t, int f) { (void)d; (void)t; (void)f; BStat st; return b_stat(p, &st); }
+static int b_truncate(const char* path, long len) {
+    char host[512];
+    if (!bionic_host_path(path, host, sizeof host)) return berr(L_ENOENT);
+    int fd = open(host, O_WRONLY);
+    if (fd < 0) return berr_host(errno);
+    int r = ftruncate(fd, len);
+    int e = errno;
+    close(fd);
+    return r == 0 ? 0 : berr_host(e);
+}
+static int b_symlink(const char* a, const char* b) { (void)a; (void)b; return berr(L_EPERM); }
+static int b_link(const char* a, const char* b) { (void)a; (void)b; return berr(L_EPERM); }
+
+static ssize_t b_readlink(const char* path, char* buf, size_t size) {
+    char abs[1024];
+    if (!guest_abs(path, abs, sizeof abs)) return berr(L_ENOENT);
+    const char* target = NULL;
+    if (!strcmp(abs, "/proc/self/exe") || !strcmp(abs, "/proc/4242/exe")) target = "/system/bin/app_process64";
+    if (!target) return berr(L_EINVAL);
+    size_t n = strlen(target);
+    if (n > size) n = size;
+    memcpy(buf, target, n);
+    return (ssize_t)n;
+}
+
+static char* b_realpath(const char* path, char* resolved) {
+    char abs[1024];
+    BStat st;
+    if (!guest_abs(path, abs, sizeof abs)) {
+        berr(L_ENAMETOOLONG);
+        return NULL;
+    }
+    if (b_stat(abs, &st) != 0) return NULL;
+    if (!resolved) return strdup(abs);
+    snprintf(resolved, 4096, "%s", abs);
+    return resolved;
+}
+
+static char* b_getcwd(char* buf, size_t size) {
+    mutexLock(&g_cwd_lock);
+    size_t n = strlen(g_cwd);
+    char* r = NULL;
+    if (!buf) {
+        r = strdup(g_cwd);
+    } else if (n < size) {
+        memcpy(buf, g_cwd, n + 1);
+        r = buf;
+    } else {
+        berr(L_ERANGE);
+    }
+    mutexUnlock(&g_cwd_lock);
+    return r;
+}
+static int b_chdir(const char* path) {
+    char abs[1024];
+    BStat st;
+    if (!guest_abs(path, abs, sizeof abs) || b_stat(abs, &st) != 0) return -1;
+    mutexLock(&g_cwd_lock);
+    snprintf(g_cwd, sizeof g_cwd, "%s", abs);
+    mutexUnlock(&g_cwd_lock);
+    return 0;
+}
+
+// ---- directories (bionic's struct dirent) ----
+
+typedef struct {
+    uint64_t d_ino;
+    int64_t d_off;
+    uint16_t d_reclen;
+    uint8_t d_type;
+    char d_name[256];
+} BDirent;
+
+typedef struct {
+    DIR* d;
+    BDirent ent;
+    char host[512];
+    long pos;
+} BDir;
+
+enum { DT_DIR_ = 4, DT_REG_ = 8 };
+
+static BDir* b_opendir(const char* path) {
+    BDir* bd = calloc(1, sizeof *bd);
+    if (!bd || !bionic_host_path(path, bd->host, sizeof bd->host)) {
+        free(bd);
+        berr(L_ENOENT);
+        return NULL;
+    }
+    bd->d = opendir(bd->host);
+    if (!bd->d) {
+        berr_host(errno);
+        free(bd);
+        return NULL;
+    }
+    return bd;
+}
+static BDir* b_fdopendir(int fd) { (void)fd; berr(L_ENOSYS); return NULL; }
+static BDirent* b_readdir(BDir* bd) {
+    struct dirent* e = readdir(bd->d);
+    if (!e) return NULL;
+    memset(&bd->ent, 0, sizeof bd->ent);
+    snprintf(bd->ent.d_name, sizeof bd->ent.d_name, "%s", e->d_name);
+    bd->ent.d_ino = (uint64_t)++bd->pos;
+    bd->ent.d_off = bd->pos;
+    bd->ent.d_reclen = sizeof bd->ent;
+    char full[1024];
+    struct stat st;
+    snprintf(full, sizeof full, "%s/%s", bd->host, e->d_name);
+    bd->ent.d_type = stat(full, &st) == 0 && S_ISDIR(st.st_mode) ? DT_DIR_ : DT_REG_;
+    return &bd->ent;
+}
+static int b_readdir_r(BDir* bd, BDirent* out, BDirent** result) {
+    BDirent* e = b_readdir(bd);
+    if (e) memcpy(out, e, sizeof *out);
+    *result = e ? out : NULL;
+    return 0;
+}
+static int b_closedir(BDir* bd) {
+    if (!bd) return berr(L_EBADF);
+    closedir(bd->d);
+    free(bd);
+    return 0;
+}
+static void b_rewinddir(BDir* bd) {
+    rewinddir(bd->d);
+    bd->pos = 0;
+}
+static int b_dirfd(BDir* bd) { (void)bd; return berr(L_ENOTSUP); }
+
+// ---- statfs / statvfs ----
+
+typedef struct {
+    uint64_t f_type, f_bsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree;
+    int32_t f_fsid[2];
+    uint64_t f_namelen, f_frsize, f_flags, f_spare[4];
+} BStatfs;
+_Static_assert(sizeof(BStatfs) == 120, "bionic's AArch64 struct statfs is 120 bytes");
+
+typedef struct {
+    unsigned long f_bsize, f_frsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree, f_favail, f_fsid, f_flag,
+        f_namemax;
+    uint32_t reserved[6];
+} BStatvfs;
+
+static void sd_space(uint64_t* total, uint64_t* free_bytes) {
+    s64 t = 0, f = 0;
+    FsFileSystem* fs = fsdevGetDeviceFileSystem("sdmc");
+    if (fs) {
+        fsFsGetTotalSpace(fs, "/", &t);
+        fsFsGetFreeSpace(fs, "/", &f);
+    }
+    *total = t > 0 ? (uint64_t)t : 32ull << 30;
+    *free_bytes = f > 0 ? (uint64_t)f : 8ull << 30;
+}
+
+static int b_statfs(const char* path, BStatfs* out) {
+    (void)path;
+    uint64_t total, free_bytes;
+    sd_space(&total, &free_bytes);
+    memset(out, 0, sizeof *out);
+    out->f_type = 0xEF53; // ext4, as /data is
+    out->f_bsize = out->f_frsize = 4096;
+    out->f_blocks = total / 4096;
+    out->f_bfree = out->f_bavail = free_bytes / 4096;
+    out->f_files = 1000000;
+    out->f_ffree = 900000;
+    out->f_namelen = 255;
+    return 0;
+}
+static int b_fstatfs(int fd, BStatfs* out) { (void)fd; return b_statfs("/", out); }
+static int b_statvfs(const char* path, BStatvfs* out) {
+    (void)path;
+    uint64_t total, free_bytes;
+    sd_space(&total, &free_bytes);
+    memset(out, 0, sizeof *out);
+    out->f_bsize = out->f_frsize = 4096;
+    out->f_blocks = total / 4096;
+    out->f_bfree = out->f_bavail = free_bytes / 4096;
+    out->f_files = 1000000;
+    out->f_ffree = out->f_favail = 900000;
+    out->f_namemax = 255;
+    return 0;
+}
+static int b_fstatvfs(int fd, BStatvfs* out) { (void)fd; return b_statvfs("/", out); }
+
+#define F(name) {#name, (void*)b_##name}
+const SoSymbol b_fs_symbols[] = {
+    F(open), F(__open_2), F(openat), F(creat), F(close), F(read), F(write), F(lseek), F(pread), F(pwrite),
+    F(writev), F(readv), F(sendfile), F(fsync), F(fdatasync), F(ftruncate), F(dup), F(dup2), F(isatty), F(flock), F(umask),
+    F(ioctl), F(fcntl), F(stat), F(lstat), F(fstat), F(fstatat), F(access), F(faccessat), F(rmdir), F(unlink),
+    F(mkdir), F(chmod), F(fchmod), F(fchown), F(chown), F(utime), F(utimes), F(futimens), F(utimensat), F(truncate),
+    F(symlink), F(link), F(readlink), F(realpath), F(getcwd), F(chdir), F(opendir), F(fdopendir), F(readdir),
+    F(readdir_r), F(closedir), F(rewinddir), F(dirfd), F(statfs), F(fstatfs), F(statvfs), F(fstatvfs),
+    {"open64", (void*)b_open}, {"lseek64", (void*)b_lseek}, {"pread64", (void*)b_pread},
+    {"pwrite64", (void*)b_pwrite}, {"stat64", (void*)b_stat}, {"fstat64", (void*)b_fstat},
+    {"lstat64", (void*)b_lstat}, {"ftruncate64", (void*)b_ftruncate}, {"statfs64", (void*)b_statfs},
+    {"fstatfs64", (void*)b_fstatfs}, {"readdir64", (void*)b_readdir},
+    {NULL, NULL},
+};

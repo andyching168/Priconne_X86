@@ -52,3 +52,18 @@ const char* so_unresolved_name(const SoModule* m, uint32_t i);
 
 // calls that landed in a trap stub since start, across all modules
 uint32_t so_trap_hits(void);
+
+// ---- for the dynamic linker's API (dlopen, dladdr, dl_iterate_phdr) and /proc/self/maps ----
+
+// a host symbol by name (the table so_set_host_symbols gave), NULL for none
+void* so_host_lookup(const char* name);
+// a loaded module by its name (the one so_load_* was given), NULL for none
+SoModule* so_find(const char* name);
+// the module whose image holds addr, NULL for none
+SoModule* so_containing(const void* addr);
+// each loaded module, oldest first, until fn returns nonzero (which so_foreach returns)
+int so_foreach(int (*fn)(SoModule* m, void* ctx), void* ctx);
+// the module's program headers as loaded (Elf64_Phdr[]), and their count
+const void* so_phdr(const SoModule* m, uint16_t* count);
+// the defined symbol closest at or below addr in m: its name and address; false for none
+bool so_symbol_at(const SoModule* m, const void* addr, const char** name, void** sym);

@@ -116,6 +116,8 @@ struct SoModule {
     char** unresolved;
     uint32_t nunresolved;
     uint32_t trap_base; // index of this module's first trap in the global trap table
+    void* phdr;         // a copy of the program headers, for dl_iterate_phdr
+    uint16_t phnum;
     SoModule* next;
 };
 
@@ -137,9 +139,27 @@ static volatile uint32_t g_trap_hits;
 
 void so_set_log(SoLogFn fn) { g_log = fn; }
 
+// the host table, sorted by name for bsearch; where a name appears twice the earlier entry wins
+typedef struct {
+    const char* name;
+    void* addr;
+    size_t order;
+} HostEntry;
+static HostEntry* g_host_sorted;
+
+static int host_cmp(const void* a, const void* b) {
+    const HostEntry *x = a, *y = b;
+    int c = strcmp(x->name, y->name);
+    return c ? c : (x->order < y->order ? -1 : x->order > y->order);
+}
+
 void so_set_host_symbols(const SoSymbol* table, size_t count) {
     g_host = table;
     g_host_count = count;
+    free(g_host_sorted);
+    g_host_sorted = malloc((count ? count : 1) * sizeof *g_host_sorted);
+    for (size_t i = 0; i < count; i++) g_host_sorted[i] = (HostEntry){table[i].name, table[i].addr, i};
+    qsort(g_host_sorted, count, sizeof *g_host_sorted, host_cmp);
 }
 
 // ---- code regions ----
@@ -257,10 +277,18 @@ static const Elf64Sym* mod_lookup(const SoModule* m, const char* name) {
 }
 
 static void* host_lookup(const char* name) {
-    for (size_t i = 0; i < g_host_count; i++)
-        if (!strcmp(g_host[i].name, name)) return g_host[i].addr;
-    return NULL;
+    size_t lo = 0, hi = g_host_count;
+    while (lo < hi) { // the first entry of the name
+        size_t mid = (lo + hi) / 2;
+        if (strcmp(g_host_sorted[mid].name, name) < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < g_host_count && !strcmp(g_host_sorted[lo].name, name) ? g_host_sorted[lo].addr : NULL;
 }
+
+void* so_host_lookup(const char* name) { return host_lookup(name); }
 
 void* so_sym(SoModule* m, const char* name) {
     const Elf64Sym* s = mod_lookup(m, name);
@@ -587,6 +615,9 @@ SoModule* so_load_memory(const char* name, const void* data, size_t size, bool i
     m->info.base = (uint64_t)(uintptr_t)m->image.dst;
     m->info.span = m->image.size;
     m->info.load_us = (armTicksToNs(armGetSystemTick()) - t0) / 1000;
+    m->phdr = malloc((size_t)eh->phnum * sizeof(Elf64Phdr));
+    if (m->phdr) memcpy(m->phdr, ph, (size_t)eh->phnum * sizeof(Elf64Phdr));
+    m->phnum = m->phdr ? eh->phnum : 0;
     m->next = g_modules;
     g_modules = m;
     LOG("so: %s at %p (0x%llx bytes): %u relocs, %u imports (%u host, %u modules, %u weak null, %u unresolved), "
@@ -634,6 +665,7 @@ void so_unload(SoModule* m) {
     region_free(&m->stubs);
     region_free(&m->image);
     free(m->unresolved);
+    free(m->phdr);
     free(m);
 }
 
@@ -641,3 +673,53 @@ const SoInfo* so_info(const SoModule* m) { return &m->info; }
 const char* so_name(const SoModule* m) { return m->name; }
 uint32_t so_unresolved_count(const SoModule* m) { return m->nunresolved; }
 const char* so_unresolved_name(const SoModule* m, uint32_t i) { return i < m->nunresolved ? m->unresolved[i] : NULL; }
+
+// ---- queries for the dynamic linker's API ----
+
+SoModule* so_find(const char* name) {
+    for (SoModule* m = g_modules; m; m = m->next)
+        if (!strcmp(m->name, name)) return m;
+    return NULL;
+}
+
+SoModule* so_containing(const void* addr) {
+    uintptr_t a = (uintptr_t)addr;
+    for (SoModule* m = g_modules; m; m = m->next)
+        if (a >= (uintptr_t)m->image.dst && a < (uintptr_t)m->image.dst + m->image.size) return m;
+    return NULL;
+}
+
+int so_foreach(int (*fn)(SoModule* m, void* ctx), void* ctx) {
+    SoModule* list[256];
+    int n = 0;
+    for (SoModule* m = g_modules; m && n < 256; m = m->next) list[n++] = m;
+    for (int i = n - 1; i >= 0; i--) {
+        int r = fn(list[i], ctx);
+        if (r) return r;
+    }
+    return 0;
+}
+
+const void* so_phdr(const SoModule* m, uint16_t* count) {
+    *count = m->phnum;
+    return m->phdr;
+}
+
+bool so_symbol_at(const SoModule* m, const void* addr, const char** name, void** sym) {
+    uint64_t off = (uint64_t)((uintptr_t)addr - (uintptr_t)m->img), best = 0;
+    const Elf64Sym* syms = mod_syms(m);
+    const Elf64Sym* found = NULL;
+    for (uint32_t i = 1; i < m->nsyms; i++) {
+        const Elf64Sym* s = &syms[i];
+        if (!s->shndx || !s->value || s->value > off) continue;
+        if (s->value + (s->size ? s->size : 1) <= off && s->size) continue; // past a sized symbol's end
+        if (!found || s->value > best) {
+            found = s;
+            best = s->value;
+        }
+    }
+    if (!found) return false;
+    *name = mod_strs(m) + found->name;
+    *sym = m->img + found->value;
+    return true;
+}

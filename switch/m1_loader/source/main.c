@@ -19,12 +19,13 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "bionic.h"
 #include "bionic_tls.h"
 #include "libguest_so.h"
 #include "so_loader.h"
 
-extern const SoSymbol g_host_symbols[];
-extern const size_t g_host_symbol_count;
+extern const SoSymbol g_test_symbols[];
+extern const size_t g_test_symbol_count;
 extern int host_counter;
 
 #define DIR "sdmc:/switch/m1_loader"
@@ -148,6 +149,8 @@ static void canary_worker(void* arg) {
         goto out;                                           \
     }
 
+static void test_bionic(SoModule* m);
+
 static void test_guest(void) {
     LOG("== 2. libguest.so (embedded, %u bytes)\n", libguest_so_size);
     uint64_t* tp = bionic_tls_install();
@@ -214,9 +217,8 @@ static void test_guest(void) {
     int r = guest_call_missing();
     check(r == 100 && so_trap_hits() == hits + 1, "trap stub for missing import", "returned %d", r);
 
-    errno = 0;
-    guest_set_errno(ENOENT);
-    check(errno == ENOENT, "bionic __errno is newlib errno", "%d", errno);
+    guest_set_errno(110);
+    check(*bionic_errno_slot() == 110, "guest errno is its own (Linux numbers)", "%d", *bionic_errno_slot());
 
     double cb = guest_call_host(host_callback, 4);
     check(fabs(cb - 15.0) < 1e-12, "guest -> host function pointer", "%.3f", cb);
@@ -236,9 +238,38 @@ static void test_guest(void) {
     for (int i = 0; i < 64; i++) expect3 += (unsigned char)(i * 3);
     check(job.result == expect3, "guest code on a second thread", "%d", job.result);
 
+    test_bionic(m);
+
 out:
     so_unload(m);
     LOG("  unloaded libguest.so\n");
+}
+
+// ---- 2b: the bionic layer, through the guest ----
+
+static void test_bionic(SoModule* m) {
+    LOG("== 2b. the bionic layer (switch/bionic)\n");
+    static const char* const simple[] = {"guest_threads", "guest_recursive", "guest_sem", "guest_tids",
+                                         "guest_files", "guest_streams", "guest_mmap", "guest_dl",
+                                         "guest_system", "guest_rand", "guest_futex", "guest_setjmp",
+                                         "guest_proc"};
+    for (size_t i = 0; i < sizeof simple / sizeof *simple; i++) {
+        int (*fn)(void) = (int (*)(void))so_sym(m, simple[i]);
+        if (!fn) {
+            check(false, simple[i], "not exported");
+            continue;
+        }
+        u64 t0 = now_us();
+        int r = fn();
+        check(r == 0, simple[i], r ? "failed at step %d" : "%llu us", r ? (unsigned long long)r : now_us() - t0);
+    }
+    int (*cond)(int*) = (int (*)(int*))so_sym(m, "guest_cond_timeout");
+    int ms = 0, rc = cond ? cond(&ms) : -1;
+    check(rc == 110 && ms >= 40 && ms < 500, "guest_cond_timeout", "returned %d after %d ms", rc, ms);
+    int (*tm)(int*) = (int (*)(int*))so_sym(m, "guest_time");
+    ms = 0;
+    rc = tm ? tm(&ms) : -1;
+    check(rc == 0 && ms >= 18 && ms < 200, "guest_time", "step %d, usleep(20 ms) took %d ms", rc, ms);
 }
 
 // ---- 3: the game's libraries, load only ----
@@ -298,7 +329,23 @@ int main(int argc, char** argv) {
         (unsigned long long)(total >> 20), envGetOwnProcessHandle());
 
     so_set_log(m1_log);
-    so_set_host_symbols(g_host_symbols, g_host_symbol_count);
+    static const BionicConfig config = {
+        .root = DIR "/root",
+        .lib_dir = DIR "/libs",
+        .package = "tw.sonet.princessconnect",
+        .log = m1_log,
+    };
+    mkdir(DIR "/root", 0777);
+    bionic_init(&config);
+    // the layer's symbols, then the test's own
+    size_t nb;
+    const SoSymbol* bs = bionic_symbols(&nb);
+    static SoSymbol* all;
+    all = malloc((nb + g_test_symbol_count) * sizeof *all);
+    memcpy(all, bs, nb * sizeof *all);
+    memcpy(all + nb, g_test_symbols, g_test_symbol_count * sizeof *all);
+    so_set_host_symbols(all, nb + g_test_symbol_count);
+    LOG("bionic layer: %zu symbols\n", nb);
 
     test_tpidr();
     test_guest();
