@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// See webview_qr.h. The QR code is drawn with the game's own GLES context, inside the eglSwapBuffers the game calls,
-// so every piece of GL state it touches is saved first and put back after: Unity caches GL state and would draw the
-// next frame wrong otherwise.
+// See webview_qr.h. The QR code and the controller pointer are drawn with the game's own GLES context, inside the
+// eglSwapBuffers the game calls, so every piece of GL state it touches is saved first and put back after: Unity caches
+// GL state and would draw the next frame wrong otherwise.
 #include "webview_qr.h"
 
 #include <switch.h>
@@ -11,6 +11,7 @@
 #include "jni_fake.h"
 #include "qrcodegen/qrcodegen.h"
 #include "webview_qr_caption.h"
+#include "battle_menu_mask.h"
 
 // ---- the GLES subset used here (the guest's headers are not on the host's include path) ----
 typedef unsigned int GLenum, GLuint, GLbitfield;
@@ -33,6 +34,8 @@ enum {
     GL_FLOAT = 0x1406, GL_STATIC_DRAW = 0x88E4, GL_RG = 0x8227, GL_RG8 = 0x822B, GL_UNSIGNED_BYTE = 0x1401,
     GL_TEXTURE_MIN_FILTER = 0x2801, GL_TEXTURE_MAG_FILTER = 0x2800, GL_LINEAR = 0x2601, GL_NEAREST = 0x2600,
     GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803, GL_CLAMP_TO_EDGE = 0x812F,
+    GL_READ_FRAMEBUFFER = 0x8CA8, GL_READ_FRAMEBUFFER_BINDING = 0x8CAA, GL_PACK_ALIGNMENT = 0x0D05,
+    GL_PIXEL_PACK_BUFFER = 0x88EB, GL_PIXEL_PACK_BUFFER_BINDING = 0x88ED, GL_RGBA = 0x1908,
     GL_VERTEX_SHADER = 0x8B31, GL_FRAGMENT_SHADER = 0x8B30, GL_COMPILE_STATUS = 0x8B81, GL_LINK_STATUS = 0x8B82,
 };
 
@@ -79,6 +82,7 @@ enum {
 #define DECLARE(ret, name, ...) static ret (*p_##name)(__VA_ARGS__);
 GL_FUNCS(DECLARE)
 #undef DECLARE
+static void (*p_glReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*); // optional: the battle probe
 
 
 typedef unsigned int (*SwapFn)(void* dpy, void* surface);
@@ -101,6 +105,10 @@ static char     g_url[2048];
 static int      g_side;                  // the code's width in modules, quiet zone included
 static uint8_t  g_modules[QR_MAX_SIDE * QR_MAX_SIDE * 2]; // RG8: R = dark module, G = 255
 static uint32_t g_generation;            // bumped when g_modules changes
+static bool     g_cursor_shown, g_cursor_pressed;
+static float    g_cursor_x, g_cursor_y;
+static uint32_t g_probe_asked, g_probe_done; // ids: a probe is pending while they differ
+static bool     g_probe_battle;
 
 // ---- GL, on the thread that swaps ----
 static bool     g_gl_ready, g_gl_failed;
@@ -114,7 +122,8 @@ static const char* VS =
     "uniform vec4 u_rect;\n"
     "out vec2 v_uv;\n"
     "void main() { v_uv = a_pos; gl_Position = vec4(u_rect.xy + a_pos * u_rect.zw, 0.0, 1.0); }\n";
-// mode 0: the caption (text over a rounded panel); mode 1: the code, dark modules on white
+// mode 0: the caption (text over a rounded panel); mode 1: the code, dark modules on white; mode 2/3: the pointer,
+// a white ring with a dark rim, filled while A is held (3)
 static const char* FS =
     "#version 300 es\n"
     "precision mediump float;\n"
@@ -123,6 +132,15 @@ static const char* FS =
     "uniform int u_mode;\n"
     "out vec4 o_color;\n"
     "void main() {\n"
+    "    if (u_mode >= 2) {\n"
+    "        float d = length(v_uv * 2.0 - 1.0);\n"
+    "        float ring = smoothstep(0.50, 0.58, d) * (1.0 - smoothstep(0.78, 0.86, d));\n"
+    "        float rim = smoothstep(0.38, 0.46, d) * (1.0 - smoothstep(0.92, 1.0, d));\n"
+    "        float fill = u_mode == 3 ? 1.0 - smoothstep(0.46, 0.54, d) : 0.0;\n"
+    "        vec3 col = mix(vec3(0.141, 0.204, 0.361), vec3(1.0), max(ring, fill * 0.9));\n"
+    "        o_color = vec4(col, max(rim * 0.85, fill * 0.75));\n"
+    "        return;\n"
+    "    }\n"
     "    vec2 c = texture(u_tex, v_uv).rg;\n"
     "    if (u_mode == 1) { o_color = vec4(vec3(1.0 - c.r), 1.0); return; }\n"
     "    o_color = vec4(mix(vec3(0.141, 0.204, 0.361), vec3(1.0), c.r), c.g * 0.94);\n"
@@ -265,12 +283,49 @@ static void draw_quad(GLuint tex, int mode, Rect r) {
     p_glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
+// the frame as the game drew it, at the battle MENU button: is it there
+static bool probe_battle(void) {
+    static uint8_t px[BATTLE_MENU_W * BATTLE_MENU_H * 4];
+    GLint read_fb = 0, pack_buffer = 0, pack_alignment = 4;
+    p_glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fb);
+    p_glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack_buffer);
+    p_glGetIntegerv(GL_PACK_ALIGNMENT, &pack_alignment);
+    p_glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    p_glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    p_glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    // GL rows count from the bottom
+    p_glReadPixels(BATTLE_MENU_X, DISPLAY_H - BATTLE_MENU_Y - BATTLE_MENU_H, BATTLE_MENU_W, BATTLE_MENU_H, GL_RGBA,
+                   GL_UNSIGNED_BYTE, px);
+    p_glPixelStorei(GL_PACK_ALIGNMENT, pack_alignment);
+    p_glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)pack_buffer);
+    p_glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read_fb);
+    int mismatch = 0;
+    for (int y = 0; y < BATTLE_MENU_H; y++)
+        for (int x = 0; x < BATTLE_MENU_W; x++) {
+            const uint8_t* p = px + 4 * ((BATTLE_MENU_H - 1 - y) * BATTLE_MENU_W + x);
+            bool dark = (p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8 < 150;
+            mismatch += dark != (battle_menu_mask[y][x] == '#');
+        }
+    QLOG("overlay: battle probe %d mismatched pixels\n", mismatch);
+    return mismatch <= BATTLE_MENU_MAX_MISMATCH;
+}
+
 static void draw_overlay(void) {
     mutexLock(&g_lock);
-    bool shown = g_shown;
+    bool shown = g_shown, cursor = g_cursor_shown, pressed = g_cursor_pressed;
+    float cx = g_cursor_x, cy = g_cursor_y;
+    uint32_t probe = g_probe_asked;
+    bool probing = probe != g_probe_done;
     Rect caption = g_caption, code = g_code;
     mutexUnlock(&g_lock);
-    if (!shown || g_gl_failed) return;
+    if (probing) {
+        bool battle = p_glReadPixels && probe_battle();
+        mutexLock(&g_lock);
+        g_probe_battle = battle;
+        g_probe_done = probe;
+        mutexUnlock(&g_lock);
+    }
+    if ((!shown && !cursor) || g_gl_failed) return;
 
     GlState s;
     gl_save(&s);
@@ -304,8 +359,14 @@ static void draw_overlay(void) {
     p_glUseProgram(g_prog);
     p_glUniform1i(g_u_tex, 0);
     p_glBindVertexArray(g_vao);
-    draw_quad(g_caption_tex, 0, caption);
-    draw_quad(g_code_tex, 1, code);
+    if (shown) {
+        draw_quad(g_caption_tex, 0, caption);
+        draw_quad(g_code_tex, 1, code);
+    }
+    if (cursor) {
+        const float size = 44.0f;
+        draw_quad(g_caption_tex, pressed ? 3 : 2, (Rect){cx - size / 2, cy - size / 2, size, size});
+    }
     gl_restore(&s);
 }
 
@@ -331,6 +392,7 @@ void webview_qr_install(SoSymbol* table, size_t count, void (*log)(const char* f
     }
     GL_FUNCS(LOOKUP)
 #undef LOOKUP
+    p_glReadPixels = (void (*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*))find(table, count, "glReadPixels");
     for (size_t i = 0; i < count; i++) {
         if (strcmp(table[i].name, "eglSwapBuffers")) continue;
         if (!all) return; // leave the swap alone: no QR code, the rest of the game unaffected
@@ -395,4 +457,28 @@ void webview_qr_update(void) {
         g_code = (Rect){r[0] + (r[2] - side) / 2, top + cap_h + gap, side, side};
     }
     mutexUnlock(&g_lock);
+}
+
+void overlay_cursor(bool shown, float x, float y, bool pressed) {
+    mutexLock(&g_lock);
+    g_cursor_shown = shown;
+    g_cursor_x = x;
+    g_cursor_y = y;
+    g_cursor_pressed = pressed;
+    mutexUnlock(&g_lock);
+}
+
+uint32_t overlay_probe_request(void) {
+    mutexLock(&g_lock);
+    uint32_t id = ++g_probe_asked;
+    mutexUnlock(&g_lock);
+    return id;
+}
+
+bool overlay_probe_result(uint32_t id, bool* battle) {
+    mutexLock(&g_lock);
+    bool done = g_probe_done == id;
+    if (done) *battle = g_probe_battle;
+    mutexUnlock(&g_lock);
+    return done;
 }

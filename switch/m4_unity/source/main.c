@@ -29,6 +29,7 @@
 #include "libandroid_nx.h"
 #include "so_loader.h"
 #include "webview_qr.h"
+#include "pad_input.h"
 
 void bionic_net_diag_report(void);
 
@@ -545,7 +546,7 @@ int main(int argc, char** argv) {
     // 8. Attach Surface & drive Unity render loop
     LOG("m4: calling jni_fake_unity_on_surface(%p)...\n", native_win);
     jni_fake_unity_on_surface(native_win);
-    LOG("m4: surface attached, entering render loop (press + to exit)\n");
+    LOG("m4: surface attached, entering render loop (hold + and - to exit)\n");
     if (getenv("M4_HTTP_BENCH")) { // the in-game download benchmark, on demand only
         static Thread bench_thread;
         if (R_SUCCEEDED(threadCreate(&bench_thread, http_bench_thread, NULL, NULL, 64 * 1024, 0x2C, -2)))
@@ -554,19 +555,21 @@ int main(int argc, char** argv) {
 
     int frame = 0;
     bool prev_touch = false;
+    pad_input_init(m4_log);
     float last_tx = 0.0f, last_ty = 0.0f;
 
     while (appletMainLoop()) {
         padUpdate(&pad);
-        if (padGetButtonsDown(&pad) & HidNpadButton_Plus) {
-            LOG("m4: + pressed at frame %d, exiting\n", frame);
-            break;
-        }
         webview_qr_update();
 
         // Forward Switch touch screen -> Unity MotionEvent
         HidTouchScreenState touch = { 0 };
-        if (hidGetTouchScreenStates(&touch, 1)) {
+        bool touch_read = hidGetTouchScreenStates(&touch, 1);
+        if (pad_input_update(&pad, (touch_read && touch.count > 0) || prev_touch, (uint64_t)now_ms())) {
+            LOG("m4: + and - held at frame %d, exiting\n", frame);
+            break;
+        }
+        if (touch_read) {
             if (touch.count > 0) {
                 float tx = (float)touch.touches[0].x;
                 float ty = (float)touch.touches[0].y;
