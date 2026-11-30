@@ -23,6 +23,65 @@ use crate::JniRuntime;
 static FORCE_BRING_TO_FRONT: AtomicBool = AtomicBool::new(false);
 static NEXT_WEBVIEW_ID: AtomicU64 = AtomicU64::new(1);
 
+/// What the game shows in each WebView, kept for a host without a browser of its own: the Switch build draws a
+/// button over the area of the one on screen and opens the system browser at its URL (`jni_fake_webview_shown`).
+#[derive(Default)]
+struct Shown {
+    url: String,
+    visible: bool,
+    margins: [i32; 4], // left, top, right, bottom, in display pixels
+    seq: u64,          // the last change, so the newest view wins
+}
+
+static SHOWN: crate::sync::Mutex<BTreeMap<u64, Shown>> = crate::sync::Mutex::new(BTreeMap::new());
+static SHOWN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn shown_update(vid: u64, f: impl FnOnce(&mut Shown)) {
+    if let Ok(mut views) = SHOWN.lock() {
+        let s = views.entry(vid).or_default();
+        f(s);
+        s.seq = SHOWN_SEQ.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn shown_remove(vid: u64) {
+    if let Ok(mut views) = SHOWN.lock() {
+        views.remove(&vid);
+    }
+}
+
+/// The WebView on screen, the most recently changed one if several are: its URL into `url` (NUL-terminated, cut to
+/// `url_cap` bytes) and its area into `rect` (x, y, width, height in display pixels). False when none is shown, or
+/// the one shown has no URL to open (LoadHTML content).
+///
+/// # Safety
+/// `url` must point to `url_cap` writable bytes and `rect` to four writable `i32`s, or be null.
+#[no_mangle]
+pub unsafe extern "C" fn jni_fake_webview_shown(url: *mut core::ffi::c_char, url_cap: usize, rect: *mut i32) -> bool {
+    let Ok(views) = SHOWN.lock() else { return false };
+    let Some(s) = views
+        .values()
+        .filter(|s| s.visible && s.url.starts_with("http"))
+        .max_by_key(|s| s.seq)
+    else {
+        return false;
+    };
+    if !url.is_null() && url_cap > 0 {
+        let n = s.url.len().min(url_cap - 1);
+        core::ptr::copy_nonoverlapping(s.url.as_ptr(), url as *mut u8, n);
+        *url.add(n) = 0;
+    }
+    if !rect.is_null() {
+        let cfg = crate::global_runtime().config();
+        let [l, t, r, b] = s.margins;
+        *rect = l;
+        *rect.add(1) = t;
+        *rect.add(2) = (cfg.display_width - l - r).max(0);
+        *rect.add(3) = (cfg.display_height - t - b).max(0);
+    }
+    true
+}
+
 struct SharedNavState {
     can_go_back: AtomicBool,
     can_go_forward: AtomicBool,
@@ -435,6 +494,7 @@ fn wv_init_2(rt: &JniRuntime, this: JHandle, args: &[JniArg]) -> JniResult<JniRe
 
 fn wv_destroy(rt: &JniRuntime, this: JHandle, _args: &[JniArg]) -> JniResult<JniRet> {
     with_or_init_instance::<WebViewState, _>(rt, this, |st| {
+        shown_remove(st.vid);
         st.send_json_line(&format_cmd_simple("destroy", st.vid));
         st.initialized = false;
         st.visible = false;
@@ -455,6 +515,7 @@ fn wv_load_url(rt: &JniRuntime, this: JHandle, args: &[JniArg]) -> JniResult<Jni
         .unwrap_or_else(|| "about:blank".to_string());
     with_or_init_instance::<WebViewState, _>(rt, this, |st| {
         jf_debug!("[jni_fake/wv] LoadURL({}) headers={:?}", url, st.headers);
+        shown_update(st.vid, |s| s.url = url.clone());
         let cmd = format_cmd_load_url(st.vid, &url, &st.headers);
         st.send_json_line(&cmd);
     });
@@ -471,6 +532,7 @@ fn wv_load_html(rt: &JniRuntime, this: JHandle, args: &[JniArg]) -> JniResult<Jn
         .and_then(|a| rt.get_string(a.as_handle()))
         .unwrap_or_else(|| "about:blank".to_string());
     with_or_init_instance::<WebViewState, _>(rt, this, |st| {
+        shown_update(st.vid, |s| s.url.clear()); // nothing a browser could open
         let cmd = format_cmd_load_data(st.vid, &base_url, &html);
         st.send_json_line(&cmd);
     });
@@ -493,6 +555,7 @@ fn wv_set_visibility(rt: &JniRuntime, this: JHandle, args: &[JniArg]) -> JniResu
     let visible = args.first().map(|a| a.as_bool()).unwrap_or(false);
     with_or_init_instance::<WebViewState, _>(rt, this, |st| {
         st.visible = visible;
+        shown_update(st.vid, |s| s.visible = visible);
         let cmd = format_cmd_set_visible(st.vid, visible);
         st.send_json_line(&cmd);
     });
@@ -508,6 +571,7 @@ fn wv_set_margins(rt: &JniRuntime, this: JHandle, args: &[JniArg]) -> JniResult<
     let w = (cfg.display_width - left - right).max(200);
     let h = (cfg.display_height - top - bottom).max(200);
     with_or_init_instance::<WebViewState, _>(rt, this, |st| {
+        shown_update(st.vid, |s| s.margins = [left, top, right, bottom]);
         let cmd = format_cmd_set_size(st.vid, w, h);
         st.send_json_line(&cmd);
     });

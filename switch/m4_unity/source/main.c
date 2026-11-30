@@ -28,6 +28,7 @@
 #include "jni_varargs_nx.h"
 #include "libandroid_nx.h"
 #include "so_loader.h"
+#include "webview_qr.h"
 
 void bionic_net_diag_report(void);
 
@@ -455,6 +456,7 @@ int main(int argc, char** argv) {
     memcpy(all + nb, gs, ng * sizeof(SoSymbol));
     memcpy(all + nb + ng, as, na * sizeof(SoSymbol));
     memcpy(all + nb + ng + na, ss, ns * sizeof(SoSymbol));
+    webview_qr_install(all, nb + ng + na + ns, m4_log); // a QR code in place of in-game WebViews
     so_set_host_symbols(all, nb + ng + na + ns);
     LOG("m4: host symbols: %zu bionic + %zu EGL/GLES + %zu libandroid + %zu sles = %zu total\n",
         nb, ng, na, ns, nb + ng + na + ns);
@@ -560,6 +562,7 @@ int main(int argc, char** argv) {
             LOG("m4: + pressed at frame %d, exiting\n", frame);
             break;
         }
+        webview_qr_update();
 
         // Forward Switch touch screen -> Unity MotionEvent
         HidTouchScreenState touch = { 0 };

@@ -120,6 +120,10 @@ bool    jni_fake_unity_inject_key(int32_t action, int32_t key_code, int32_t meta
 void    jni_fake_unity_set_input_text(const char* text, bool closed);
 void    jni_fake_unity_send_message(const char* game_object, const char* method, const char* message);
 
+/* The WebView the game shows now (for a host with no browser of its own): its URL, NUL-terminated and cut to
+   url_cap bytes, and its area {x, y, width, height} in display pixels. False when none is on screen. */
+bool    jni_fake_webview_shown(char* url, size_t url_cap, int32_t rect[4]);
+
 #ifdef __cplusplus
 }
 #endif
