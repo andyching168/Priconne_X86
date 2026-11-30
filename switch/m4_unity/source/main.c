@@ -91,6 +91,62 @@ void __libnx_exception_handler(ThreadExceptionDump* ctx) {
     }
 }
 
+// ---- CPU boost while loading ----
+// Loading is CPU-bound game work: each screen change runs Unity's UnloadUnusedAssets liveness pass (~470 ms with the
+// managed threads stopped) and a full Boehm collection (~130 ms) at the application's default 1020 MHz. FastLoad
+// raises the CPU to 1785 MHz (and drops the GPU to its minimum) for as long as it is set, the way games use it on
+// loading screens. A watcher turns it on while the guest world is stopped or a frame has run for 150 ms, and off
+// again 300 ms after neither holds. With the GPU at its minimum an ordinary frame renders slower, so slow frames
+// alone keep it on for at most 5 s, then 2 s off: it cannot hold itself on through its own GPU throttling.
+enum { BOOST_POLL_NS = 10000000, BOOST_SLOW_FRAME_NS = 150000000, BOOST_HOLD_NS = 300000000,
+       BOOST_SLOW_MAX_NS = 5000000000, BOOST_COOLDOWN_NS = 2000000000 };
+static uint64_t g_frame_start_tick; // set by the main loop while a frame renders, 0 between frames
+static Thread g_boost_thread;
+static bool g_boost_on;
+
+static void boost_set(bool on) {
+    if (on == g_boost_on) return;
+    Result rc = appletSetCpuBoostMode(on ? ApmCpuBoostMode_FastLoad : ApmCpuBoostMode_Normal);
+    char line[96];
+    int n = snprintf(line, sizeof line, "m4: cpu boost %s (rc 0x%x) at %llu ms\n", on ? "on" : "off", rc,
+                     (unsigned long long)(armTicksToNs(armGetSystemTick()) / 1000000ull));
+    write(1, line, (size_t)n); // not LOG: a stopped guest thread may hold stdout's lock
+    if (R_SUCCEEDED(rc)) g_boost_on = on;
+}
+
+static void boost_main(void* arg) {
+    (void)arg;
+    uint64_t last_busy = armTicksToNs(armGetSystemTick()); // start boosted: boot is loading too
+    uint64_t slow_since = 0, cooldown_until = 0;
+    boost_set(true);
+    for (;;) {
+        svcSleepThread(BOOST_POLL_NS);
+        uint64_t now = armTicksToNs(armGetSystemTick());
+        uint64_t f0 = __atomic_load_n(&g_frame_start_tick, __ATOMIC_ACQUIRE);
+        bool slow_frame = f0 && now - armTicksToNs(f0) >= BOOST_SLOW_FRAME_NS;
+        bool stopped = bionic_world_stopped();
+        if (slow_frame) {
+            if (!slow_since) slow_since = now;
+            if (now - slow_since >= BOOST_SLOW_MAX_NS) {
+                cooldown_until = now + BOOST_COOLDOWN_NS;
+                slow_since = 0;
+            }
+        } else {
+            slow_since = 0;
+        }
+        if (stopped || (slow_frame && now >= cooldown_until)) last_busy = now;
+        bool want = now - last_busy < BOOST_HOLD_NS;
+        if (!stopped && now < cooldown_until) want = false;
+        boost_set(want);
+    }
+}
+
+static void boost_start(void) {
+    // above the guest's threads (59) so a stopped or busy world cannot starve it; it sleeps 10 ms at a time
+    if (R_SUCCEEDED(threadCreate(&g_boost_thread, boost_main, NULL, NULL, 0x4000, 0x2B, -2)))
+        threadStart(&g_boost_thread);
+}
+
 // bionic/b_prof.c
 void bionic_prof_start(const char* flag_path, bool force);
 void bionic_prof_frame(uint64_t render_ns);
@@ -354,6 +410,8 @@ int main(int argc, char** argv) {
     bool prof_arg = false; // nxlink --args --prof
     for (int i = 1; i < argc; i++) prof_arg |= !strcmp(argv[i], "--prof");
     bionic_prof_start(LOG_DIR "/prof", prof_arg);
+    if (prof_arg) setenv("GC_PRINT_STATS", "1", 1); // Boehm (in libil2cpp) reports each collection on stdout
+    boost_start();
     u64 total = 0, used = 0;
     svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
     svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
@@ -531,7 +589,9 @@ extern uint64_t g_bionic_fs_writes;
 extern uint64_t g_bionic_net_rx;
 
         uint64_t render_t0 = armGetSystemTick();
+        __atomic_store_n(&g_frame_start_tick, render_t0, __ATOMIC_RELEASE);
         bool ok = jni_fake_unity_render_frame();
+        __atomic_store_n(&g_frame_start_tick, 0, __ATOMIC_RELEASE);
         bionic_prof_frame(armTicksToNs(armGetSystemTick() - render_t0));
         frame++;
         bionic_net_diag_report();
@@ -547,6 +607,7 @@ extern uint64_t g_bionic_net_rx;
 
 extern void bionic_db_flush_all(void);
 done:
+    appletSetCpuBoostMode(ApmCpuBoostMode_Normal);
     bionic_db_flush_all();
     appletSetMediaPlaybackState(false);
     LOG("m4: exiting (total trap_hits=%u)\n", so_trap_hits());
