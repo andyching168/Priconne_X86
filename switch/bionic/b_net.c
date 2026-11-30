@@ -132,7 +132,12 @@ static int b_socket(int domain, int type, int protocol) {
     int nonblock = (type & L_SOCK_NONBLOCK) != 0;
     int htype = type & 0xf;
     int fd = socket(hdom, htype, protocol);
-    if (fd < 0) return berr_host(errno);
+    if (fd < 0) {
+        if (domain == L_AF_INET) {
+            BLOG("b_net: socket(AF_INET, type=0x%x, proto=%d) FAILED errno=%d\n", type, protocol, errno);
+        }
+        return berr_host(errno);
+    }
     if (nonblock) {
         int fl = fcntl(fd, F_GETFL, 0);
         if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
@@ -215,7 +220,14 @@ static int b_connect(int fd, const void* addr, socklen_t addrlen) {
     socklen_t hlen = 0;
     if (!sockaddr_to_host(addr, addrlen, &ss, &hlen)) return berr(L_EAFNOSUPPORT);
     int r = connect(fd, (const struct sockaddr*)&ss, hlen);
-    return r == 0 ? 0 : berr_host(errno);
+    if (r != 0) {
+        int e = errno;
+        if (e != EINPROGRESS && e != EAGAIN && e != EWOULDBLOCK) {
+            BLOG("b_net: connect(fd=%d) FAILED errno=%d\n", fd, e);
+        }
+        return berr_host(e);
+    }
+    return 0;
 }
 
 static int b_bind(int fd, const void* addr, socklen_t addrlen) {
@@ -382,6 +394,7 @@ static int b_getsockopt(int fd, int level, int optname, void* optval, socklen_t*
     if (r != 0) return berr_host(errno);
     if (level == L_SOL_SOCKET && optname == L_SO_ERROR && optval && optlen && *optlen >= 4) {
         int err = *(int*)optval;
+        if (err) BLOG("b_net: getsockopt(fd=%d, SO_ERROR) -> host_err=%d\n", fd, err);
         *(int*)optval = err ? bionic_errno_to_linux(err) : 0;
     }
     return 0;
@@ -447,7 +460,10 @@ static int b_getaddrinfo(const char* node, const char* service, const BAddrinfo*
 
     struct addrinfo* hres = NULL;
     int rc = getaddrinfo(node, service, &h, &hres);
-    if (rc != 0 || !hres) return rc ? rc : -2;
+    if (rc != 0 || !hres) {
+        BLOG("b_net: getaddrinfo(%s, %s) FAILED rc=%d\n", node ? node : "(null)", service ? service : "(null)", rc);
+        return rc ? rc : -2;
+    }
 
     BAddrinfo* head = NULL;
     BAddrinfo** tail = &head;

@@ -79,14 +79,32 @@ static void mkdirs(const char* host_dir) {
 
 // ---- made-up /proc and /sys files ----
 
-static int maps_line(SoModule* m, void* ctx) {
-    char* buf = ((char**)ctx)[0];
-    size_t* len = (size_t*)((char**)ctx)[1];
+typedef struct {
+    uint64_t    base;
+    uint64_t    span;
+    const char* name;
+} MapsEntry;
+
+typedef struct {
+    MapsEntry entries[64];
+    size_t    count;
+} MapsList;
+
+static int maps_collect(SoModule* m, void* ctx) {
+    MapsList* list = (MapsList*)ctx;
+    if (list->count >= 64) return 1;
     const SoInfo* i = so_info(m);
-    *len += snprintf(buf + *len, 16384 - *len, "%010llx-%010llx r-xp 00000000 fd:00 0  /data/app/%s/lib/arm64/%s\n",
-                     (unsigned long long)i->base, (unsigned long long)(i->base + i->span), g_bionic.package,
-                     so_name(m));
-    return *len > 16000;
+    list->entries[list->count].base = i->base;
+    list->entries[list->count].span = i->span;
+    list->entries[list->count].name = so_name(m);
+    list->count++;
+    return 0;
+}
+
+static int maps_cmp(const void* a, const void* b) {
+    uint64_t ba = ((const MapsEntry*)a)->base;
+    uint64_t bb = ((const MapsEntry*)b)->base;
+    return (ba < bb) ? -1 : (ba > bb) ? 1 : 0;
 }
 
 // the contents of a made-up file, or NULL for a path that is a real one
@@ -107,8 +125,16 @@ static char* synth_file(const char* abs, size_t* out_len) {
     } else if (!strcmp(abs, "/proc/self/comm")) {
         len = (size_t)snprintf(buf, 16384, "%.15s\n", g_bionic.package);
     } else if (!strcmp(abs, "/proc/self/maps") || !strcmp(abs, "/proc/4242/maps")) {
-        void* ctx[2] = {buf, &len};
-        so_foreach(maps_line, ctx);
+        // Linux /proc/self/maps is always sorted by ascending start address (required by libunwindstack).
+        MapsList list = {0};
+        so_foreach(maps_collect, &list);
+        qsort(list.entries, list.count, sizeof(MapsEntry), maps_cmp);
+        for (size_t idx = 0; idx < list.count && len < 16000; idx++) {
+            len += snprintf(buf + len, 16384 - len, "%010llx-%010llx r-xp 00000000 fd:00 0  /data/app/%s/lib/arm64/%s\n",
+                            (unsigned long long)list.entries[idx].base,
+                            (unsigned long long)(list.entries[idx].base + list.entries[idx].span),
+                            g_bionic.package, list.entries[idx].name);
+        }
     } else if (!strcmp(abs, "/proc/self/stat")) {
         len = (size_t)snprintf(buf, 16384, "4242 (%.15s) R 1 4242 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 8 0 0 0 0\n",
                                g_bionic.package);

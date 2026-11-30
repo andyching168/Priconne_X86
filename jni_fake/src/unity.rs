@@ -771,14 +771,45 @@ pub fn set_input_text(rt: &JniRuntime, text: &str, closed: bool) {
     let args = [jvalue {
         l: handle_to_jobject(jstr),
     }];
-    let _ = call_guest_native(
+    let set_res = call_guest_native(
         rt,
         "com/unity3d/player/UnityPlayerForActivityOrService",
         "nativeSetInputString",
         "(Ljava/lang/String;)V",
         player,
         &args,
-    );
+    )
+    .or_else(|| {
+        call_guest_native(
+            rt,
+            "com/unity3d/player/UnityPlayer",
+            "nativeSetInputString",
+            "(Ljava/lang/String;)V",
+            player,
+            &args,
+        )
+    });
+    let _ = set_res;
+    let char_len = text.encode_utf16().count() as i32;
+    let sel_args = [jvalue { i: char_len }, jvalue { i: 0 }];
+    let _ = call_guest_native(
+        rt,
+        "com/unity3d/player/UnityPlayerForActivityOrService",
+        "nativeSetInputSelection",
+        "(II)V",
+        player,
+        &sel_args,
+    )
+    .or_else(|| {
+        call_guest_native(
+            rt,
+            "com/unity3d/player/UnityPlayer",
+            "nativeSetInputSelection",
+            "(II)V",
+            player,
+            &sel_args,
+        )
+    });
     if closed {
         let _ = call_guest_native(
             rt,
@@ -787,7 +818,17 @@ pub fn set_input_text(rt: &JniRuntime, text: &str, closed: bool) {
             "()V",
             player,
             &[],
-        );
+        )
+        .or_else(|| {
+            call_guest_native(
+                rt,
+                "com/unity3d/player/UnityPlayer",
+                "nativeSoftInputClosed",
+                "()V",
+                player,
+                &[],
+            )
+        });
     }
 }
 

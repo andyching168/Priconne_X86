@@ -121,12 +121,108 @@ extern int32_t nx_mc_dequeue_output(void* decoder, uint8_t** out_planes, int32_t
 extern void    nx_mc_release_frame(void* decoder, int32_t frame_index);
 extern void    nx_mc_destroy(void* decoder);
 
+// ---- Switch Software Keyboard (swkbd) bridge for Unity TouchScreenKeyboard ----
+// Unity invokes showSoftInput() from UnityMain during a JNI call; swkbdShow() is a blocking
+// Horizon library applet and must run on the host main thread between frames.
+static Mutex   g_kbd_lock;
+static bool    g_kbd_pending = false;
+static char    g_kbd_initial[512];
+static int32_t g_kbd_type = 0;
+static bool    g_kbd_multiline = false;
+
+static void cb_soft_input_show(const char* initial_text, int32_t input_type, bool multiline) {
+    mutexLock(&g_kbd_lock);
+    snprintf(g_kbd_initial, sizeof(g_kbd_initial), "%s", initial_text ? initial_text : "");
+    g_kbd_type = input_type;
+    g_kbd_multiline = multiline;
+    g_kbd_pending = true;
+    mutexUnlock(&g_kbd_lock);
+    LOG("m5-kbd: showSoftInput queued (type=%d multiline=%d initial=\"%s\")\n",
+        input_type, multiline ? 1 : 0, initial_text ? initial_text : "");
+}
+
+static void cb_soft_input_hide(void) {
+    mutexLock(&g_kbd_lock);
+    g_kbd_pending = false;
+    mutexUnlock(&g_kbd_lock);
+}
+
+static void pump_swkbd_if_pending(bool* prev_touch, float last_tx, float last_ty) {
+    char initial[512];
+    int32_t input_type = 0;
+    bool multiline = false;
+
+    mutexLock(&g_kbd_lock);
+    if (!g_kbd_pending) {
+        mutexUnlock(&g_kbd_lock);
+        return;
+    }
+    memcpy(initial, g_kbd_initial, sizeof(initial));
+    input_type = g_kbd_type;
+    multiline = g_kbd_multiline;
+    g_kbd_pending = false;
+    mutexUnlock(&g_kbd_lock);
+
+    // Release any active touch before handing focus to the Horizon swkbd applet.
+    if (*prev_touch) {
+        jni_fake_unity_inject_touch(1 /* UP */, 0, last_tx, last_ty, now_ms());
+        *prev_touch = false;
+    }
+
+    SwkbdConfig kbd;
+    Result rc = swkbdCreate(&kbd, 0);
+    if (R_FAILED(rc)) {
+        LOG("m5-kbd: swkbdCreate failed (0x%x)\n", rc);
+        jni_fake_unity_set_input_text(initial, true);
+        return;
+    }
+
+    swkbdConfigMakePresetDefault(&kbd);
+    // Unity TouchScreenKeyboardType: 1=ASCIICapable, 3=URL, 4=NumberPad, 5=PhonePad, 7=Email, 11=DecimalPad
+    if (input_type == 4 || input_type == 5 || input_type == 11) {
+        swkbdConfigSetType(&kbd, SwkbdType_NumPad);
+    } else if (input_type == 1 || input_type == 3 || input_type == 7) {
+        swkbdConfigSetType(&kbd, SwkbdType_QWERTY);
+    } else {
+        swkbdConfigSetType(&kbd, SwkbdType_Normal);
+    }
+    swkbdConfigSetReturnButtonFlag(&kbd, multiline ? 1 : 0);
+    swkbdConfigSetBlurBackground(&kbd, 1);
+    swkbdConfigSetStringLenMax(&kbd, 500);
+    if (initial[0] != '\0') {
+        swkbdConfigSetInitialText(&kbd, initial);
+    }
+
+    char out_buf[512] = { 0 };
+    rc = swkbdShow(&kbd, out_buf, sizeof(out_buf));
+    swkbdClose(&kbd);
+
+    if (R_SUCCEEDED(rc)) {
+        LOG("m5-kbd: swkbd accepted (%zu bytes)\n", strlen(out_buf));
+        // Deliver string first, pump one Unity frame so InputField commits it, then close soft input.
+        jni_fake_unity_set_input_text(out_buf, false);
+        jni_fake_unity_render_frame();
+        jni_fake_unity_set_input_text(out_buf, true);
+    } else {
+        LOG("m5-kbd: swkbd cancelled/closed (0x%x)\n", rc);
+        jni_fake_unity_set_input_text(initial, true);
+    }
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
 
     mutexInit(&g_log_lock);
-    socketInitializeDefault();
+    // Use expanded BSD socket buffers & 8 concurrent sessions for Priconne's parallel HTTPS asset downloader.
+    SocketInitConfig sock_cfg = *socketGetDefaultInitConfig();
+    sock_cfg.tcp_tx_buf_size     = 0x20000;
+    sock_cfg.tcp_rx_buf_size     = 0x40000;
+    sock_cfg.tcp_tx_buf_max_size = 0x80000;
+    sock_cfg.tcp_rx_buf_max_size = 0x80000;
+    sock_cfg.sb_efficiency       = 8;
+    sock_cfg.num_bsd_sessions    = 8;
+    socketInitialize(&sock_cfg);
     int nxlink = nxlinkStdio();
 
     mkdir(APP_DIR, 0777);
@@ -159,6 +255,8 @@ int main(int argc, char** argv) {
     };
     bionic_init(&bcfg);
     bionic_thread_attach();
+    mutexInit(&g_kbd_lock);
+    appletSetMediaPlaybackState(true); // prevent auto-sleep during long asset downloads / cutscenes
 
     // 2. Initialize libandroid_nx (APK ZIP index + ANativeWindow)
     void* native_win = gles_nx_native_window();
@@ -204,6 +302,8 @@ int main(int argc, char** argv) {
     JniFakeCallbacks jcbs = { 0 };
     jcbs.load_library = cb_load_library;
     jcbs.invoke_guest_native = jni_invoke_guest_a64;
+    jcbs.soft_input_show = cb_soft_input_show;
+    jcbs.soft_input_hide = cb_soft_input_hide;
     jcbs.log_message = cb_log_message;
     jcbs.read_asset = libandroid_nx_read_asset;
     jcbs.free_asset = libandroid_nx_free_asset;
@@ -301,6 +401,8 @@ int main(int argc, char** argv) {
             }
         }
 
+        pump_swkbd_if_pending(&prev_touch, last_tx, last_ty);
+
         bool ok = jni_fake_unity_render_frame();
         frame++;
         if (frame == 1 || frame == 10 || frame % 60 == 0) {
@@ -310,6 +412,7 @@ int main(int argc, char** argv) {
     }
 
 done:
+    appletSetMediaPlaybackState(false);
     LOG("m4: exiting (total trap_hits=%u)\n", so_trap_hits());
     if (g_log) fclose(g_log);
     svcSleepThread(50 * 1000 * 1000LL);
