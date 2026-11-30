@@ -32,3 +32,10 @@ ScarletNX/
 __pycache__/
 *.pyc
 .DS_Store
+
+# Switch homebrew build outputs
+*.nro
+*.elf
+*.nacp
+switch/*/out/
+switch/tools/

@@ -118,16 +118,33 @@ recompiler 留作 fallback，用在除錯（單步、trace）或真的需要模�
 
 ## 6. 建議里程碑（修訂版）
 
-1. **M0 – NVK smoke test**：用 nxvk 預編 portlib 做一個 `.nro`，清畫面並跑一個 compute shader（驗證 storage image 寫入有沒有問題）。
+1. **M0 – NVK smoke test** ✅（2026-11-30，實機，title takeover 模式，`switch/nvk_smoke`）：結果見下方。
 2. **M1 – 原生 loader**：仿照 so_util 的做法載入一個自己用 NDK 編的 arm64 小程式，import 經 thunk 接到 ScarletNX 的 `hle_libc`。
 3. **M2 – GLES 三角形**：NDK 編的 GLES3 小程式，走 `gles2*.c` → NVK。
 4. **M3 – jni_fake no_std**：先在 Linux 上以 `no_std` 編譯通過，再交叉編到 Switch。
 5. **M4 – Unity 6 開機**，畫面到 Cygames splash。
 6. **M5 – 音訊、影片、網路、登入**。
 
+### M0 實測結果
+
+nxvk 26.2.2 portlib，在實機上以 title takeover 模式執行，經 nxlink 傳送（`switch/deploy.sh`）：
+
+- **裝置**：`NVIDIA Tegra X1 (NVK gm20b)`，回報 Vulkan 1.4，只有 1 個 queue family（graphics + compute + transfer，可 present）。
+- **記憶體**：process 總共 3189 MiB，但 libnx 一開始就把 heap 全拿走了（used 3185 MiB）。GPU heap 回報 2391 MiB。**這兩者來自同一個實體記憶體池**，之後要用 `__nx_heap_size`／預留的方式切出 GPU 的份。
+- **兩個 compute 測試都 PASS**：`imageStore` 寫入 rgba8 storage image（`gles_rgb.comp` 的路徑），以及 buffer → buffer（`gles_expand.comp` 的路徑），讀回後全部正確。
+- **畫面**：dynamic rendering 輸出到 `VK_NN_vi_surface` 的 swapchain，1280×720，3 張 image，zero-copy，FIFO 模式穩定 **60.0 fps**。
+- **pipeline 編譯**：簡單 shader 約 3–7 ms。Mesa 的 shader cache 會寫到 `sdmc:/switch/mesa_shader_cache/`。
+- **ScarletNX 用到的 extension**：`depth_clip_control`、`index_type_uint8`、`extended_dynamic_state3`、`vertex_input_dynamic_state`、`custom_border_color`、`robustness2`、`graphics_pipeline_library`、`shader_object` 都有。缺 `fragment_shader_interlock`，但它是可選的。
+- **貼圖格式**：
+  - ASTC_LDR=1 且 BC=1，是硬體支援。
+  - **`textureCompressionETC2=0`**，但格式查詢卻回報 ETC2 可以 sampled。ScarletNX 沒有 ETC2 的 CPU 解碼備援，所以如果遊戲的貼圖是 ETC2，就要補解碼，或者實測看看不開 feature 直接用行不行。
+  - `R8G8B8_UNORM` 不支援，這正是 `gles_rgb.comp` 存在的原因，而且已經測試通過。
+
 ## 待驗證問題
 
-- [x] ScarletNX 的 compute shader 有沒有用到 storage image（有：`gles_rgb.comp`，風險低，見 §3）
+- [x] ScarletNX 的 compute shader 有沒有用到 storage image（有：`gles_rgb.comp`，實機 PASS）
+- [ ] Priconne 的貼圖是 ASTC 還是 ETC2（NVK 在 X1 上沒有開 `textureCompressionETC2`）
+- [ ] CPU heap 和 NVK 該怎麼分配這 3.2 GB
 - [ ] HLE adapter 有沒有依賴 `CPU` 結構裡 x0–x7/v0–v7 以外的狀態（例如 stack 參數的讀法、`x30`）
 - [ ] Unity 6 的 libunity 有沒有跟時間凍結類似、需要 hook 的問題
 - [ ] SD 卡小檔 I/O 對下載快取的影響

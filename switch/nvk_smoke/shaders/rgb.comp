@@ -1,0 +1,18 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Mirrors ScarletNX's gles_rgb.comp: packed 3-byte texels from a buffer, written to an rgba8 storage image
+// with imageStore (the path mesa-switch reported as faulting inside the driver's own copies).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, std430) readonly buffer Source { uint words[]; } src;
+layout(set = 0, binding = 1, rgba8) writeonly uniform image2D dst;
+layout(push_constant) uniform P { ivec2 size; } p;
+
+uint byte_at(uint k) { return (src.words[k >> 2] >> ((k & 3u) * 8u)) & 0xFFu; }
+
+void main() {
+    uvec2 at = gl_GlobalInvocationID.xy;
+    if (at.x >= uint(p.size.x) || at.y >= uint(p.size.y)) return;
+    uint k = (at.y * uint(p.size.x) + at.x) * 3u;
+    vec3 c = vec3(byte_at(k), byte_at(k + 1u), byte_at(k + 2u)) / 255.0;
+    imageStore(dst, ivec2(at), vec4(c, 1.0));
+}

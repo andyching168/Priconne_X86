@@ -1,0 +1,13 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Mirrors ScarletNX's gles_expand.comp shape: storage buffer in, storage buffer out.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer Source { uint words[]; } src;
+layout(set = 0, binding = 1, std430) writeonly buffer Dest { uint words[]; } dst;
+layout(push_constant) uniform P { uint count; } p;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= p.count) return;
+    dst.words[i] = src.words[i] * 2654435761u + i;
+}
