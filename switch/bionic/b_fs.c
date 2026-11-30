@@ -56,6 +56,10 @@ bool bionic_host_path(const char* guest, char* out, size_t size) {
         snprintf(out, size, "%s", guest);
         return true;
     }
+    if (!strncmp(guest, "/switch/", 8)) { // direct SD path without a scheme prefix (so Unity never treats "sdmc:" as a URL scheme)
+        snprintf(out, size, "sdmc:%s", guest);
+        return true;
+    }
     char abs[1024];
     if (!guest_abs(guest, abs, sizeof abs)) return false;
     int n = snprintf(out, size, "%s%s", g_bionic.root, abs[1] ? abs : "");

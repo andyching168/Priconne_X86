@@ -45,6 +45,9 @@ BThread* bthread_self(void) {
     if (t) return t;
     t = calloc(1, sizeof *t);
     t->magic = BTHREAD_MAGIC;
+    t->nx_handle = threadGetCurHandle();
+    mutexInit(&t->sig_lock);
+    condvarInit(&t->sig_cv);
     static bool main_taken;
     t->tid = __atomic_exchange_n(&main_taken, true, __ATOMIC_ACQ_REL) ? __atomic_fetch_add(&g_next_tid, 1, __ATOMIC_RELAXED)
                                                                       : 4242;
@@ -422,6 +425,9 @@ static int b_pthread_create(BThread** out, const BAttr* attr, void* (*start)(voi
         return L_EAGAIN;
     }
     t->own_nx = true;
+    t->nx_handle = t->nx.handle;
+    mutexInit(&t->sig_lock);
+    condvarInit(&t->sig_cv);
     t->stack_base = t->nx.stack_mirror;
     t->stack_size = t->nx.stack_sz;
     register_thread(t);
@@ -485,11 +491,191 @@ static int b_pthread_setschedparam(BThread* t, int policy, const int* prio) {
 }
 static int b_pthread_setschedprio(BThread* t, int prio) { (void)t; (void)prio; return 0; }
 
+// ---- signals: Horizon stop-the-world delivery for Boehm GC (SIGPWR / SIGXCPU) ----
+
+static void invoke_sig_handler(void* fn, int sig) {
+    uint8_t siginfo[128];
+    uint8_t ucontext[4560];
+    memset(siginfo, 0, sizeof siginfo);
+    memset(ucontext, 0, sizeof ucontext);
+    typedef void (*SigActionFn)(int, void*, void*);
+    ((SigActionFn)fn)(sig, siginfo, ucontext);
+}
+
+static void call_on_target_stack(void* fn, int sig, void* info, void* uctx, uintptr_t new_sp) {
+    register int       r0 asm("x0") = sig;
+    register void*     r1 asm("x1") = info;
+    register void*     r2 asm("x2") = uctx;
+    register void*     r9 asm("x9") = fn;
+    register uintptr_t r10 asm("x10") = new_sp;
+    asm volatile(
+        "mov x19, sp\n"
+        "mov sp, %[nsp]\n"
+        "blr %[fn]\n"
+        "mov sp, x19\n"
+        : "+r"(r0), "+r"(r1), "+r"(r2)
+        : [fn] "r"(r9), [nsp] "r"(r10)
+        : "x3", "x4", "x5", "x6", "x7", "x8", "x11", "x12", "x13", "x14", "x15",
+          "x16", "x17", "x18", "x19", "x30", "memory", "cc",
+          "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+          "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+          "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31"
+    );
+}
+
+int bthread_sigsuspend(void) {
+    BThread* t = bthread_self();
+    mutexLock(&t->sig_lock);
+    while (t->sig_wake_sig == 0) {
+        condvarWait(&t->sig_cv, &t->sig_lock);
+    }
+    int wake_sig = t->sig_wake_sig;
+    mutexUnlock(&t->sig_lock);
+
+    void* fn = bsignal_handler(wake_sig, NULL);
+    if (fn && fn != (void*)1) {
+        invoke_sig_handler(fn, wake_sig);
+    }
+    return berr(L_EINTR);
+}
+
+typedef struct SigHelperJob {
+    Thread               thread;
+    BThread*             target;
+    int                  sig;
+    void*                fn;
+    ThreadContext        ctx;
+    struct SigHelperJob* next;
+} SigHelperJob;
+
+static SigHelperJob* g_sig_zombies;
+static Mutex g_sig_zombies_lock;
+
+static void reap_sig_zombies(void) {
+    mutexLock(&g_sig_zombies_lock);
+    SigHelperJob* z = g_sig_zombies;
+    g_sig_zombies = NULL;
+    mutexUnlock(&g_sig_zombies_lock);
+    while (z) {
+        SigHelperJob* next = z->next;
+        threadWaitForExit(&z->thread);
+        threadClose(&z->thread);
+        free(z);
+        z = next;
+    }
+}
+
+static void sig_helper_entry(void* raw) {
+    SigHelperJob* j = (SigHelperJob*)raw;
+    BThread* t = j->target;
+
+    // Impersonate target thread's bionic identity & TLS while target is paused by the kernel
+    BThread* saved_self = t_self;
+    uint64_t saved_tp = tpidr_el0_read();
+    t_self = t;
+    if (t->tls) tpidr_el0_write((uint64_t)(uintptr_t)t->tls);
+
+    uint8_t siginfo[128];
+    uint8_t ucontext[4560];
+    memset(siginfo, 0, sizeof siginfo);
+    memset(ucontext, 0, sizeof ucontext);
+
+    // Run handler on target's paused stack (with its saved GPRs pushed below ctx.sp so Boehm GC scans them)
+    uintptr_t lo = (uintptr_t)t->stack_base;
+    uintptr_t hi = lo + t->stack_size;
+    uintptr_t sp = (uintptr_t)j->ctx.sp;
+    if (lo && sp > lo + 8192 && sp <= hi) {
+        uintptr_t regs_addr = (sp - sizeof(j->ctx.cpu_gprs)) & ~(uintptr_t)15;
+        memcpy((void*)regs_addr, j->ctx.cpu_gprs, sizeof(j->ctx.cpu_gprs));
+        uintptr_t new_sp = (regs_addr - 64) & ~(uintptr_t)15;
+        call_on_target_stack(j->fn, j->sig, siginfo, ucontext, new_sp);
+    } else {
+        typedef void (*SigActionFn)(int, void*, void*);
+        ((SigActionFn)j->fn)(j->sig, siginfo, ucontext);
+    }
+
+    // Restore helper thread identity
+    t_self = saved_self;
+    tpidr_el0_write(saved_tp);
+
+    mutexLock(&t->sig_lock);
+    bool was_woken = (t->sig_wake_sig != 0);
+    t->sig_helper_done = true;
+    if (!was_woken) {
+        // One-shot signal (handler didn't call sigsuspend): resume target directly
+        t->sig_paused = false;
+        svcSetThreadActivity(t->nx_handle, ThreadActivity_Runnable);
+    }
+    condvarWakeAll(&t->sig_cv);
+    mutexUnlock(&t->sig_lock);
+
+    mutexLock(&g_sig_zombies_lock);
+    j->next = g_sig_zombies;
+    g_sig_zombies = j;
+    mutexUnlock(&g_sig_zombies_lock);
+}
+
 static int b_pthread_kill(BThread* t, int sig) {
+    reap_sig_zombies();
     if (!t || t->magic != BTHREAD_MAGIC) return L_ESRCH;
     if (sig == 0) return (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) & BT_EXITED) ? L_ESRCH : 0;
-    static int warned;
-    if (warned++ < 8) BLOG("bionic: pthread_kill(tid %d, signal %d): signals are not delivered\n", t->tid, sig);
+    if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) & BT_EXITED) return L_ESRCH;
+
+    void* fn = bsignal_handler(sig, NULL);
+    if (!fn || fn == (void*)1) return 0;
+
+    if (t == bthread_self()) {
+        invoke_sig_handler(fn, sig);
+        return 0;
+    }
+
+    mutexLock(&t->sig_lock);
+    if (t->sig_paused) {
+        // Target is already paused in sigsuspend (e.g. Boehm GC sending SIGXCPU to resume):
+        t->sig_wake_sig = sig;
+        condvarWakeAll(&t->sig_cv);
+        while (!t->sig_helper_done) {
+            condvarWait(&t->sig_cv, &t->sig_lock);
+        }
+        t->sig_paused = false;
+        t->sig_wake_sig = 0;
+        t->sig_helper_done = false;
+        svcSetThreadActivity(t->nx_handle, ThreadActivity_Runnable);
+        mutexUnlock(&t->sig_lock);
+        return 0;
+    }
+
+    // Target is running (e.g. Boehm GC sending SIGPWR to suspend):
+    Result rc = svcSetThreadActivity(t->nx_handle, ThreadActivity_Paused);
+    if (R_FAILED(rc)) {
+        mutexUnlock(&t->sig_lock);
+        return 0;
+    }
+    SigHelperJob* job = (SigHelperJob*)calloc(1, sizeof *job);
+    if (!job) {
+        svcSetThreadActivity(t->nx_handle, ThreadActivity_Runnable);
+        mutexUnlock(&t->sig_lock);
+        return L_EAGAIN;
+    }
+    job->target = t;
+    job->sig = sig;
+    job->fn = fn;
+    svcGetThreadContext3(&job->ctx, t->nx_handle);
+
+    t->sig_paused = true;
+    t->sig_wake_sig = 0;
+    t->sig_helper_done = false;
+    mutexUnlock(&t->sig_lock);
+
+    rc = threadCreate(&job->thread, sig_helper_entry, job, NULL, 64 * 1024, 0x2B, -2);
+    if (R_FAILED(rc) || R_FAILED(threadStart(&job->thread))) {
+        mutexLock(&t->sig_lock);
+        t->sig_paused = false;
+        svcSetThreadActivity(t->nx_handle, ThreadActivity_Runnable);
+        mutexUnlock(&t->sig_lock);
+        free(job);
+        return L_EAGAIN;
+    }
     return 0;
 }
 

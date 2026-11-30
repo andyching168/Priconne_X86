@@ -271,6 +271,47 @@ pub extern "C" fn jni_fake_get_env() -> *mut c_void {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn jni_fake_lookup_native(
+    class_name: *const c_char,
+    method_name: *const c_char,
+    signature: *const c_char,
+) -> *mut c_void {
+    if class_name.is_null() || method_name.is_null() || signature.is_null() {
+        return core::ptr::null_mut();
+    }
+    let Ok(cls) = CStr::from_ptr(class_name).to_str() else {
+        return core::ptr::null_mut();
+    };
+    let Ok(name) = CStr::from_ptr(method_name).to_str() else {
+        return core::ptr::null_mut();
+    };
+    let Ok(sig) = CStr::from_ptr(signature).to_str() else {
+        return core::ptr::null_mut();
+    };
+    global_runtime()
+        .lookup_native(cls, name, sig)
+        .map(|p| p as *mut c_void)
+        .unwrap_or(core::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jni_fake_method_signature(
+    mid: jmethodID,
+    buf: *mut c_char,
+    buf_len: usize,
+) -> usize {
+    if mid.is_null() || buf.is_null() || buf_len == 0 {
+        return 0;
+    }
+    let desc = &*mid;
+    let bytes = desc.sig.as_bytes();
+    let n = bytes.len().min(buf_len - 1);
+    core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, n);
+    *buf.add(n) = 0;
+    n
+}
+
+#[no_mangle]
 pub extern "C" fn jni_fake_update_display(width: i32, height: i32, dpi: i32, refresh_rate: f32) {
     let rt = global_runtime();
     let mut cfg = rt.config.write().unwrap();

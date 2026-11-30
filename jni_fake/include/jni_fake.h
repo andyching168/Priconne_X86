@@ -103,6 +103,12 @@ void    jni_fake_shutdown(void);
 void*   jni_fake_get_vm(void);
 void*   jni_fake_get_env(void);
 
+/* Look up a guest native method registered via RegisterNatives (NULL if not registered) */
+void*   jni_fake_lookup_native(const char* class_name, const char* method_name, const char* signature);
+
+/* Copy the JNI method signature string for a jmethodID into buf (NUL-terminated). Returns length written. */
+size_t  jni_fake_method_signature(jf_method_id mid, char* buf, size_t buf_len);
+
 /* Update dynamic display metrics (e.g. window resize / monitor switch) */
 void    jni_fake_update_display(int32_t width, int32_t height, int32_t dpi, float refresh_rate);
 

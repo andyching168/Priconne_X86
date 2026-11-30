@@ -189,9 +189,30 @@ static void b___stack_chk_fail(void) {
     abort();
 }
 
-// ---- signals: recorded, never delivered ----
+// ---- signals: bionic LP64 sigaction table + Horizon stop-the-world delivery (b_thread.c) ----
 
 typedef unsigned long BSigset;
+typedef struct {
+    uint32_t sa_flags;
+    uint32_t _pad;
+    void*    sa_handler;
+    uint64_t sa_mask;
+    void*    sa_restorer;
+} BSigaction;
+_Static_assert(sizeof(BSigaction) == 32, "bionic AArch64 struct sigaction is 32 bytes");
+
+static BSigaction g_sigactions[65];
+static Mutex g_sig_lock;
+
+void* bsignal_handler(int sig, uint32_t* out_flags) {
+    if (sig < 1 || sig > 64) return NULL;
+    mutexLock(&g_sig_lock);
+    void* fn = g_sigactions[sig].sa_handler;
+    if (out_flags) *out_flags = g_sigactions[sig].sa_flags;
+    mutexUnlock(&g_sig_lock);
+    return fn;
+}
+
 static int b_sigemptyset(BSigset* s) { *s = 0; return 0; }
 static int b_sigfillset(BSigset* s) { *s = ~0ul; return 0; }
 static int b_sigaddset(BSigset* s, int sig) {
@@ -205,12 +226,23 @@ static int b_sigdelset(BSigset* s, int sig) {
     return 0;
 }
 static int b_sigismember(const BSigset* s, int sig) { return sig >= 1 && sig <= 64 && (*s >> (sig - 1)) & 1; }
-static int b_sigaction(int sig, const void* act, void* old) {
-    (void)sig; (void)act;
-    if (old) memset(old, 0, 32); // bionic's AArch64 struct sigaction
+static int b_sigaction(int sig, const BSigaction* act, BSigaction* old) {
+    if (sig < 1 || sig > 64) return berr(L_EINVAL);
+    mutexLock(&g_sig_lock);
+    if (old) *old = g_sigactions[sig];
+    if (act) g_sigactions[sig] = *act;
+    mutexUnlock(&g_sig_lock);
     return 0;
 }
-static void* b_signal(int sig, void* handler) { (void)sig; (void)handler; return NULL; }
+static void* b_signal(int sig, void* handler) {
+    if (sig < 1 || sig > 64) return (void*)-1;
+    mutexLock(&g_sig_lock);
+    void* prev = g_sigactions[sig].sa_handler;
+    g_sigactions[sig].sa_handler = handler;
+    g_sigactions[sig].sa_flags = 0;
+    mutexUnlock(&g_sig_lock);
+    return prev;
+}
 static int b_sigprocmask(int how, const BSigset* set, BSigset* old) {
     (void)how; (void)set;
     if (old) *old = 0;
@@ -221,7 +253,10 @@ static int b_sigaltstack(const void* ss, void* old) {
     if (old) memset(old, 0, 24);
     return 0;
 }
-static int b_sigsuspend(const BSigset* s) { (void)s; svcSleepThread(1000000000ll); return berr(L_EINTR); }
+static int b_sigsuspend(const BSigset* s) {
+    (void)s;
+    return bthread_sigsuspend();
+}
 static int b_raise(int sig) {
     if (sig == 6) b_abort();
     BLOG("bionic: raise(%d) ignored\n", sig);

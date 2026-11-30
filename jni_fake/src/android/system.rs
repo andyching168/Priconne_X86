@@ -734,6 +734,12 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 } else {
                     format!("lib{name}.so")
                 };
+                if let Some(lib_dir) = pal::env_var("JNI_FAKE_LIB_DIR") {
+                    let cand = pal::path_join(&lib_dir, &fname);
+                    if pal::fs_is_file(&cand) {
+                        return Ok(JniRet::Object(rt.new_string(cand)));
+                    }
+                }
                 let apk_path = rt.config().apk_path;
                 if let Some(app_dir) = pal::path_parent(&apk_path) {
                     for sub in ["lib/arm64", "lib/arm64-v8a", "lib/arm"] {

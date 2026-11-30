@@ -9,11 +9,14 @@
 // Several commands can be chained with ';' as separate arguments. Output goes back through nxlink.
 #include <switch.h>
 
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -77,6 +80,59 @@ static void do_write(const char* path, const char* text) {
     printf("wrote %s\n", path);
 }
 
+static void do_recv(const char* port_str, const char* path) {
+    int port = atoi(port_str);
+    if (port <= 0 || port > 65535) {
+        printf("recv: invalid port %s\n", port_str);
+        return;
+    }
+    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    if (srv < 0) {
+        printf("recv: socket failed: %s\n", strerror(errno));
+        return;
+    }
+    int one = 1;
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons((uint16_t)port);
+    if (bind(srv, (struct sockaddr*)&addr, sizeof addr) < 0 || listen(srv, 1) < 0) {
+        printf("recv: bind/listen %d failed: %s\n", port, strerror(errno));
+        close(srv);
+        return;
+    }
+    printf("READY %d\n", port);
+    fflush(stdout);
+    int cli = accept(srv, NULL, NULL);
+    close(srv);
+    if (cli < 0) {
+        printf("recv: accept failed: %s\n", strerror(errno));
+        return;
+    }
+    FILE* f = fopen(path, "wb");
+    if (!f) {
+        printf("recv: open %s failed: %s\n", path, strerror(errno));
+        close(cli);
+        return;
+    }
+    static uint8_t buf[256 * 1024];
+    uint64_t total = 0;
+    ssize_t n;
+    while ((n = recv(cli, buf, sizeof buf, 0)) > 0) {
+        if (fwrite(buf, 1, (size_t)n, f) != (size_t)n) {
+            printf("recv: write error after %llu bytes\n", (unsigned long long)total);
+            break;
+        }
+        total += (uint64_t)n;
+    }
+    fclose(f);
+    close(cli);
+    printf("recv %s: %llu bytes\n", path, (unsigned long long)total);
+    fflush(stdout);
+}
+
 int main(int argc, char** argv) {
     socketInitializeDefault();
     nxlinkStdio();
@@ -103,6 +159,9 @@ int main(int argc, char** argv) {
         } else if (!strcmp(cmd, "mkdir")) {
             printf("mkdir %s: %s\n", a, mkdir(a, 0777) == 0 ? "ok" : strerror(errno));
             used = 2;
+        } else if (!strcmp(cmd, "recv")) {
+            do_recv(a, b);
+            used = 3;
         } else if (!strcmp(cmd, "reboot")) {
             reboot = true;
         } else {

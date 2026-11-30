@@ -33,8 +33,14 @@ typedef struct BThread {
     int tid;
     int guest_errno;
     Thread nx;                   // libnx's thread, for the ones pthread_create made
+    Handle nx_handle;            // Horizon thread handle (for svcSetThreadActivity / svcGetThreadContext3)
     bool own_nx;                 // nx is ours to wait for and close
     uint32_t state;              // BT_EXITED | BT_DETACHED, atomically: whoever sets the second one reaps
+    Mutex sig_lock;
+    CondVar sig_cv;
+    bool sig_paused;
+    int sig_wake_sig;
+    bool sig_helper_done;
     void* (*start)(void*);
     void* arg;
     void* retval;
@@ -51,6 +57,8 @@ typedef struct BThread {
 enum { BT_EXITED = 1, BT_DETACHED = 2 };
 
 BThread* bthread_self(void);
+void* bsignal_handler(int sig, uint32_t* out_flags);
+int bthread_sigsuspend(void);
 
 // sets the calling thread's guest errno from a host one; returns -1 for the usual "return -1" shims
 static inline int berr_host(int host_errno) {

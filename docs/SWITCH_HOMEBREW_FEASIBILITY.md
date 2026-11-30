@@ -123,7 +123,7 @@ recompiler 留作 fallback，用在除錯（單步、trace）或真的需要模�
    **M1b** ✅（2026-11-30，實機）：原生 bionic 相容層 `switch/bionic/`。結果見下方「M1b 實測結果」。
 3. **M2 – GLES 三角形** ✅（2026-11-30，實機，`switch/m2_gles`）：NDK 風格的 GLES3 小程式，走 ScarletNX 的 `hle_egl.c`／`gles2*.c` → NVK。結果見下方「M2 實測結果」。
 4. **M3 – jni_fake no_std** ✅（2026-11-30，實機，`switch/m3_jni_fake`）：`jni_fake` 改成零外部依賴的 `no_std + alloc`，交叉編譯至 `aarch64-nintendo-switch-freestanding` 並在實機驗證。結果見下方「M3 實測結果」。
-5. **M4 – Unity 6 開機**，畫面到 Cygames splash。
+5. **M4 – Unity 6 開機** ✅（2026-11-30，實機，`switch/m4_unity`）：Unity 6 + IL2CPP + Boehm GC + GLES3/NVK + 觸控輸入全部跑起來，已進入遊戲 UI（通知設定視窗與觸控光環特效），`trap_hits=0`。結果見下方「M4 實測結果」。
 6. **M5 – 音訊、影片、網路、登入**。
 
 ### M0 實測結果
@@ -309,6 +309,24 @@ ScarletNX 的 EGL 和 GLES 2/3 over Vulkan 整包重用，原始碼一行都沒�
   - 內建類別與實機 SD 卡：9 個核心 Android／Unity／Cygames／Media／WebView 類別查表、`TimeNativePlugin` monotonic（`svcSleepThread(25ms)` 實測 25 ms）與 wall clock、`SDPathGetter`、`SharedPreferences` 寫入 `sdmc:/switch/m3_jni_fake/shared_prefs/m3_prefs.xml`（159 bytes）並讀回、`jni_fake_update_display`。
   - 多執行緒並發：4 條 Horizon 執行緒各跑 250 輪 local frame + 字串 + per-thread exception 隔離測試，**0 errors（41 ms）**。
   - Android AArch64 guest `.so`（`libjni_guest.so`，經 `so_loader` 載入，0 unresolved）：呼叫 `JNI_OnLoad(vm, NULL)` 回傳 `JNI_VERSION_1_6`，完成 `RegisterNatives(UnityPlayerForActivityOrService.nativeRender)`，並由 host 端 `jni_fake_unity_render_frame()` 經 `invoke_guest_native` 回呼進 guest 函式成功。
+
+### M4 實測結果：Unity 6（Priconne TW v6.0.1）原生開機
+
+整合 `switch/bionic`（M1/M1b）、`switch/gles_nx`（M2）、`switch/jni_fake_nx`（M3）與新增的 `switch/libandroid_nx`（M4），在 Switch 實機（title takeover 模式）直接載入並執行遊戲本體：
+
+- **`switch/libandroid_nx/`**：實作 `apk_zip.c`（索引 `base.apk` 3,062 筆 ZIP 條目，二分搜尋 + `switch-zlib` 解壓）與全部 40 個 M4 `libandroid` 符號（`AAssetManager`/`AAsset`、`ANativeWindow`、`ALooper`、`ASensor*`、`AHardwareBuffer`）。
+- **三個關鍵底層突破**：
+  1. **零實體記憶體 `PROT_NONE` 虛擬預留**（`switch/bionic/b_mem.c`）：Unity 的 `Dynamic Heap` Allocator 會一次預留 10+ 塊 511 MiB 的 `PROT_NONE` 區段。改用 500 GiB 的 `virtmemFindCodeMemory` + `virtmemAddReservation` 預留虛擬位址（0 MiB RAM），僅在 `mprotect`/`MAP_FIXED` 啟用子區間時才透過 `svcMapProcessCodeMemory` + `svcSetProcessMemoryPermission(Perm_Rw)` 按需提交實體頁。
+  2. **Horizon 原生 Boehm GC stop-the-world**（`switch/bionic/b_thread.c`、`b_misc.c`）：實作 bionic LP64 `sigaction` 表、`sigsuspend` 與 `pthread_kill`。收到 `SIGPWR (30)` 時以 `svcSetThreadActivity(Paused)` 暫停目標執行緒、`svcGetThreadContext3` 擷取暫存器壓入目標堆疊，由輔助執行緒切至目標堆疊執行 `GC_suspend_handler`；收到 `SIGXCPU (24)` 時喚醒並 `svcSetThreadActivity(Runnable)` 恢復目標執行緒，零寫死 offset。
+  3. **原生 AArch64 JNI variadic／`va_list` 與 guest 呼叫轉發**（`switch/jni_fake_nx/jni_varargs_nx.c`、`switch/m4_unity/source/jni_invoke_a64.S`）：解包所有 `Call*Method(...)`/`V`、`CallStatic*Method(...)`/`V`、`NewObject(...)`/`V`，並透過 AAPCS64 asm 轉發任意簽章的 guest native 函式。
+- **其他整合**：`switch/sdtool.sh push` 補上 TCP 直傳（56.7 MB `base.apk` 以 1.49 MiB/s 寫入 `sdmc:/switch/priconne/base.apk`）；`bionic_host_path` 將 `/switch/` 對應至 `sdmc:/switch/`，避免 Unity 把 `sdmc:` 當成 URL scheme；`sles_stub.c` 提供 OpenSL ES null-sink stub 讓 `libcri_ware_unity.so` 順利初始化。
+
+實機結果（`switch/deploy.sh m4_unity`）：
+
+- 載入並執行 `libmain.so`、`libunity.so`、`libil2cpp.so`、`libunienc_c.so`、`libcri_ware_unity.so`、`libnative.so`；完整印出 Unity `6000.0.75f1`（`ARM64, Cores = 3, Memory = 3189mb`、`Company Name: So-net`、`Product Name: PrincessConnect`、`Locale zh-TW`）。
+- GLES 3 over NVK（`NVIDIA Tegra X1 (NVK gm20b)`，zero-copy WSI）穩定渲染 **420–665 幀**，**`total trap_hits=0`**。
+- 畫面實機截圖確認：繁體中文「通知設定」對話框完整繪製無破圖；Switch 觸控輸入（`hidGetTouchScreenStates` → `MotionEvent` → `UnityPlayer.nativeInjectEvent`）實測有回應（`handled=1`），點擊後正確繪製公主連結點擊光環特效。
+- 後續畫面停在片頭影片（`view_splash_h264.usm`）與網路連線前，正好銜接 **M5（音訊、影片、網路、登入）**。
 
 ### 開發迴圈（實際用起來的樣子）
 

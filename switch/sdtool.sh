@@ -28,6 +28,50 @@ if [ ! -f "$NRO" ] || [ "${SDTOOL_REBUILD:-0}" = 1 ]; then
 fi
 
 if [ "${BOTBASE:-wifi}" = wifi ]; then BB=(--wifi "$SWITCH_IP"); else BB=(); fi
+
+if [ "${1:-}" = "push" ]; then
+    LOCAL_FILE="${2:?usage: sdtool.sh push <local_file> <sdmc_path>}"
+    REMOTE_PATH="${3:?usage: sdtool.sh push <local_file> <sdmc_path>}"
+    PORT="${SDTOOL_PORT:-28281}"
+    python3 "$HERE/switchctl.py" "${BB[@]}" netloader 2>/dev/null && sleep 1 || true
+    python3 - "$SWITCH_IP" "$PORT" "$LOCAL_FILE" "$NXLINK" "$NRO" "$REMOTE_PATH" <<'PY'
+import os, socket, subprocess, sys, time
+ip, port, local_file, nxlink, nro, remote_path = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
+size = os.path.getsize(local_file)
+proc = subprocess.Popen(
+    ["stdbuf", "-oL", "-eL", nxlink, "-a", ip, "-r", "10", "-s", nro, "recv", str(port), remote_path],
+    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+)
+ready = False
+for line in proc.stdout:
+    if line.startswith("READY "):
+        ready = True
+        break
+    if not any(line.startswith(p) for p in ("Sending ", "starting server", "server active", "exiting ...")) and " sent (" not in line:
+        print(line, end="")
+if not ready:
+    proc.wait()
+    sys.exit(1)
+t0 = time.monotonic()
+with socket.create_connection((ip, port), timeout=30) as s, open(local_file, "rb") as f:
+    sent = 0
+    while True:
+        chunk = f.read(256 * 1024)
+        if not chunk:
+            break
+        s.sendall(chunk)
+        sent += len(chunk)
+    s.shutdown(socket.SHUT_WR)
+dt = time.monotonic() - t0
+print(f"pushed {sent} / {size} bytes in {dt:.1f}s ({sent / (1024*1024) / max(dt, 0.01):.2f} MiB/s)")
+for line in proc.stdout:
+    if not any(line.startswith(p) for p in ("Sending ", "starting server", "server active", "exiting ...")) and " sent (" not in line:
+        print(line, end="")
+sys.exit(proc.wait())
+PY
+    exit $?
+fi
+
 python3 "$HERE/switchctl.py" "${BB[@]}" netloader 2>/dev/null && sleep 1 || true
 # nxlink's own chatter goes to stderr-ish noise; keep only what sdtool prints
 stdbuf -oL "$NXLINK" -a "$SWITCH_IP" -r 10 -s "$NRO" "$@" 2>&1 |

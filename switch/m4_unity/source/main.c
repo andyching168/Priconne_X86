@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: MIT
+// M4: Boot Unity 6 (Priconne TW v6.0.1) natively on Nintendo Switch using:
+//   - switch/bionic (M1/M1b native .so loader + bionic ABI)
+//   - switch/gles_nx (M2 ScarletNX EGL/GLES 3 over NVK)
+//   - switch/jni_fake_nx (M3 no_std Rust JNI runtime)
+//   - switch/libandroid_nx (M4 libandroid + APK ZIP reader)
+//
+// Press + to exit cleanly. Log goes to stdout (nxlink) and sdmc:/switch/m4_unity/log.txt.
+
+#include <switch.h>
+
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include "apk_zip.h"
+#include "bionic.h"
+#include "bionic_tls.h"
+#include "gles_nx.h"
+#include "jni_abi.h"
+#include "jni_fake.h"
+#include "jni_varargs_nx.h"
+#include "libandroid_nx.h"
+#include "so_loader.h"
+
+#define APP_DIR "/switch/priconne"
+#define LOG_DIR "/switch/m4_unity"
+#define LIB_DIR "/switch/m1_loader/libs"
+#define APK_PATH APP_DIR "/base.apk"
+
+extern int32_t jni_invoke_guest_a64(
+    void*           fn_ptr,
+    void*           env,
+    void*           this_or_class,
+    const char*     signature,
+    const jf_value* args,
+    int32_t         argc,
+    jf_value*       ret_out
+);
+
+static FILE* g_log;
+static Mutex g_log_lock;
+static JavaVM* g_vm = NULL;
+
+static void m4_log(const char* fmt, ...) {
+    mutexLock(&g_log_lock);
+    va_list a;
+    va_start(a, fmt);
+    vprintf(fmt, a);
+    va_end(a);
+    fflush(stdout);
+    if (g_log) {
+        va_start(a, fmt);
+        vfprintf(g_log, fmt, a);
+        va_end(a);
+        fflush(g_log);
+    }
+    mutexUnlock(&g_log_lock);
+}
+#define LOG(...) m4_log(__VA_ARGS__)
+
+// ---- jni_fake callbacks ----
+
+static bool cb_load_library(const char* name) {
+    if (!name || !*name) return false;
+    char fname[256];
+    if (strncmp(name, "lib", 3) == 0 && strstr(name, ".so")) {
+        snprintf(fname, sizeof fname, "%s", name);
+    } else {
+        snprintf(fname, sizeof fname, "lib%s.so", name);
+    }
+
+    SoModule* m = so_find(fname);
+    if (!m) {
+        char full[512];
+        snprintf(full, sizeof full, "%s/%s", LIB_DIR, fname);
+        LOG("m4: load_library(%s) -> %s\n", name, full);
+        m = so_load_file(fname, full, true);
+        if (!m) {
+            LOG("m4: load_library(%s) FAILED\n", name);
+            return false;
+        }
+        const SoInfo* info = so_info(m);
+        LOG("m4: loaded %s: %u imports (%u host, %u mod, %u weak, %u unresolved), %llu ms\n",
+            fname, info->imports, info->from_host, info->from_module, info->weak_null,
+            info->unresolved, (unsigned long long)(info->load_us / 1000));
+        for (uint32_t i = 0; i < so_unresolved_count(m) && i < 20; i++) {
+            LOG("    unresolved[%u]: %s\n", i, so_unresolved_name(m, i));
+        }
+        typedef jint (*FnOnLoad)(JavaVM*, void*);
+        FnOnLoad on_load = (FnOnLoad)so_sym(m, "JNI_OnLoad");
+        if (on_load && g_vm) {
+            bionic_thread_attach();
+            LOG("m4: calling %s::JNI_OnLoad...\n", fname);
+            jint ver = on_load(g_vm, NULL);
+            LOG("m4: %s::JNI_OnLoad returned 0x%x\n", fname, ver);
+        }
+    }
+    return true;
+}
+
+static void cb_log_message(int32_t level, const char* tag, const char* msg) {
+    LOG("[jf/%d/%s] %s\n", level, tag ? tag : "?", msg ? msg : "");
+}
+
+static int64_t now_ms(void) {
+    return (int64_t)(armTicksToNs(armGetSystemTick()) / 1000000ULL);
+}
+
+extern const SoSymbol* sles_stub_symbols(size_t* count);
+
+int main(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
+
+    mutexInit(&g_log_lock);
+    socketInitializeDefault();
+    int nxlink = nxlinkStdio();
+
+    mkdir(APP_DIR, 0777);
+    mkdir(APP_DIR "/root", 0777);
+    mkdir(APP_DIR "/files", 0777);
+    mkdir(APP_DIR "/cache", 0777);
+    mkdir(APP_DIR "/external", 0777);
+    mkdir(LOG_DIR, 0777);
+    g_log = fopen(LOG_DIR "/log.txt", "w");
+
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    PadState pad;
+    padInitializeDefault(&pad);
+    hidInitializeTouchScreen();
+
+    LOG("m4_unity (Priconne_X86 M4), nxlink %s\n", nxlink >= 0 ? "on" : "off");
+    u64 total = 0, used = 0;
+    svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    LOG("applet type %d, memory %llu/%llu MiB\n", appletGetAppletType(),
+        (unsigned long long)(used >> 20), (unsigned long long)(total >> 20));
+
+    // 1. Initialize bionic + TLS
+    so_set_log(m4_log);
+    static const BionicConfig bcfg = {
+        .root = APP_DIR "/root",
+        .lib_dir = LIB_DIR,
+        .package = "tw.sonet.princessconnect",
+        .log = m4_log,
+    };
+    bionic_init(&bcfg);
+    bionic_thread_attach();
+
+    // 2. Initialize libandroid_nx (APK ZIP index + ANativeWindow)
+    void* native_win = gles_nx_native_window();
+    gles_nx_set_window_size(1280, 720);
+    if (!libandroid_nx_init(APK_PATH, native_win, 1280, 720)) {
+        LOG("FATAL: failed to open %s\n", APK_PATH);
+        goto done;
+    }
+    LOG("m4: indexed %s (%zu ZIP entries), native_win=%p\n",
+        APK_PATH, apk_zip_entry_count(), native_win);
+
+    // 3. Combine host symbol tables: bionic + gles_nx + libandroid_nx + sles null-sink stub
+    size_t nb = 0, ng = 0, na = 0, ns = 0;
+    const SoSymbol* bs = bionic_symbols(&nb);
+    const SoSymbol* gs = gles_nx_symbols(&ng);
+    const SoSymbol* as = libandroid_nx_symbols(&na);
+    const SoSymbol* ss = sles_stub_symbols(&ns);
+    SoSymbol* all = (SoSymbol*)malloc((nb + ng + na + ns) * sizeof(SoSymbol));
+    memcpy(all, bs, nb * sizeof(SoSymbol));
+    memcpy(all + nb, gs, ng * sizeof(SoSymbol));
+    memcpy(all + nb + ng, as, na * sizeof(SoSymbol));
+    memcpy(all + nb + ng + na, ss, ns * sizeof(SoSymbol));
+    so_set_host_symbols(all, nb + ng + na + ns);
+    LOG("m4: host symbols: %zu bionic + %zu EGL/GLES + %zu libandroid + %zu sles = %zu total\n",
+        nb, ng, na, ns, nb + ng + na + ns);
+
+    // Let jni_fake's ClassLoader.findLibrary() find our .so libraries in LIB_DIR
+    setenv("JNI_FAKE_LIB_DIR", LIB_DIR, 1);
+
+    // 4. Initialize jni_fake (no_std Rust JNI runtime)
+    JniFakeConfig jcfg = {
+        .package_name = "tw.sonet.princessconnect",
+        .data_dir = APP_DIR "/files",
+        .cache_dir = APP_DIR "/cache",
+        .external_files_dir = APP_DIR "/external",
+        .apk_path = APK_PATH,
+        .webview_socket_path = "",
+        .display_width = 1280,
+        .display_height = 720,
+        .display_dpi = 240,
+        .refresh_rate = 60.0f,
+    };
+    JniFakeCallbacks jcbs = { 0 };
+    jcbs.load_library = cb_load_library;
+    jcbs.invoke_guest_native = jni_invoke_guest_a64;
+    jcbs.log_message = cb_log_message;
+    jcbs.read_asset = libandroid_nx_read_asset;
+    jcbs.free_asset = libandroid_nx_free_asset;
+
+    if (jni_fake_init(&jcfg, &jcbs) != JNI_OK) {
+        LOG("FATAL: jni_fake_init failed\n");
+        goto done;
+    }
+    jni_fake_nx_wrap_init();
+    g_vm = jni_fake_nx_get_vm();
+    JNIEnv* env = jni_fake_nx_get_env();
+    LOG("m4: jni_fake initialized (vm=%p env=%p)\n", (void*)g_vm, (void*)env);
+
+    // 5. Load libmain.so -> JNI_OnLoad registers NativeLoader.load
+    if (!cb_load_library("main")) {
+        LOG("FATAL: failed to load libmain.so\n");
+        goto done;
+    }
+
+    // 6. Call NativeLoader.load(LIB_DIR) -> loads libunity.so + libil2cpp.so
+    void* nl_load = jni_fake_lookup_native("com/unity3d/player/NativeLoader", "load", "(Ljava/lang/String;)Z");
+    if (nl_load) {
+        jclass nl_cls = (*env)->FindClass(env, "com/unity3d/player/NativeLoader");
+        jstring dir_str = (*env)->NewStringUTF(env, LIB_DIR);
+        jf_value arg = { .l = dir_str };
+        jf_value ret = { 0 };
+        LOG("m4: calling NativeLoader.load(%s)...\n", LIB_DIR);
+        jni_invoke_guest_a64(nl_load, env, nl_cls, "(Ljava/lang/String;)Z", &arg, 1, &ret);
+        LOG("m4: NativeLoader.load returned %d (trap_hits=%u)\n", (int)ret.z, so_trap_hits());
+    } else {
+        LOG("m4: NativeLoader.load not registered, loading libunity.so directly\n");
+        cb_load_library("unity");
+    }
+
+    // 7. Call UnityPlayer.initJni(activity, 0) on UnityPlayerForActivityOrService
+    void* init_jni = jni_fake_lookup_native("com/unity3d/player/UnityPlayer", "initJni",
+                                            "(Landroid/content/Context;I)V");
+    if (init_jni) {
+        jclass up_cls = (*env)->FindClass(env, "com/unity3d/player/UnityPlayer");
+        jclass up_act_cls = (*env)->FindClass(env, "com/unity3d/player/UnityPlayerForActivityOrService");
+        jobject player = up_act_cls ? (*env)->AllocObject(env, up_act_cls) : NULL;
+        jfieldID act_fid = (*env)->GetStaticFieldID(env, up_cls, "currentActivity", "Landroid/app/Activity;");
+        jobject activity = act_fid ? (*env)->GetStaticObjectField(env, up_cls, act_fid) : NULL;
+        jf_value args[2] = { { .l = activity }, { .i = 0 } };
+        jf_value ret = { 0 };
+        LOG("m4: calling UnityPlayer.initJni(player=%p, activity=%p, 0)...\n",
+            (void*)player, (void*)activity);
+        jni_invoke_guest_a64(init_jni, env, player ? player : up_cls,
+                             "(Landroid/content/Context;I)V", args, 2, &ret);
+        LOG("m4: UnityPlayer.initJni returned (trap_hits=%u)\n", so_trap_hits());
+    } else {
+        LOG("m4: WARNING: UnityPlayer.initJni not registered!\n");
+    }
+
+    // 8. Attach Surface & drive Unity render loop
+    LOG("m4: calling jni_fake_unity_on_surface(%p)...\n", native_win);
+    jni_fake_unity_on_surface(native_win);
+    LOG("m4: surface attached, entering render loop (press + to exit)\n");
+
+    int frame = 0;
+    bool prev_touch = false;
+    float last_tx = 0.0f, last_ty = 0.0f;
+
+    while (appletMainLoop()) {
+        padUpdate(&pad);
+        if (padGetButtonsDown(&pad) & HidNpadButton_Plus) {
+            LOG("m4: + pressed at frame %d, exiting\n", frame);
+            break;
+        }
+
+        // Forward Switch touch screen -> Unity MotionEvent
+        HidTouchScreenState touch = { 0 };
+        if (hidGetTouchScreenStates(&touch, 1)) {
+            if (touch.count > 0) {
+                float tx = (float)touch.touches[0].x;
+                float ty = (float)touch.touches[0].y;
+                int32_t action = prev_touch ? 2 /* MOVE */ : 0 /* DOWN */;
+                bool handled = jni_fake_unity_inject_touch(action, 0, tx, ty, now_ms());
+                if (!prev_touch) {
+                    LOG("m4: touch DOWN (%.0f, %.0f) -> %d\n", tx, ty, handled ? 1 : 0);
+                }
+                prev_touch = true;
+                last_tx = tx;
+                last_ty = ty;
+            } else if (prev_touch) {
+                bool handled = jni_fake_unity_inject_touch(1 /* UP */, 0, last_tx, last_ty, now_ms());
+                LOG("m4: touch UP (%.0f, %.0f) -> %d\n", last_tx, last_ty, handled ? 1 : 0);
+                prev_touch = false;
+            }
+        }
+
+        bool ok = jni_fake_unity_render_frame();
+        frame++;
+        if (frame == 1 || frame == 10 || frame % 60 == 0) {
+            LOG("m4: frame %d (render=%d, trap_hits=%u)\n", frame, ok ? 1 : 0, so_trap_hits());
+        }
+        svcSleepThread(4 * 1000 * 1000LL);
+    }
+
+done:
+    LOG("m4: exiting (total trap_hits=%u)\n", so_trap_hits());
+    if (g_log) fclose(g_log);
+    svcSleepThread(50 * 1000 * 1000LL);
+    socketExit();
+    return 0;
+}
