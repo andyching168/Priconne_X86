@@ -39,6 +39,23 @@ def is_sharded(n: str) -> bool:
     return "." in n and not is_shard_name(n)
 
 
+def compact(dst: str) -> None:
+    """Rebuild files/a so its 257 entries sit at the start of the folder.
+
+    FAT never shrinks a folder: the slots of the files just moved out stay behind as deleted entries, and the
+    shards made before them end up past all of them. Horizon looks names up by scanning a folder from the start,
+    so every open/stat under a/ read ~0.5 MB of empty slots first (30-75 ms per call on the Switch). Moving the
+    entries into a fresh folder renames 257 entries; the files themselves are not touched.
+    """
+    a, new = os.path.join(dst, "a"), os.path.join(dst, "a.new")
+    os.makedirs(new)
+    for n in os.listdir(a):
+        os.rename(os.path.join(a, n), os.path.join(new, n))
+    os.rmdir(a)
+    os.rename(new, a)
+    print("compacted a/")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dst", help="the game's files folder on the SD card (…/switch/priconne/files)")
@@ -59,6 +76,8 @@ def main() -> int:
         os.replace(p, os.path.join(a, shard_of(n), n))
         moved += 1
     print(f"moved {moved} loose files into shards")
+    if moved:
+        compact(args.dst)
 
     if args.src:
         src_a = os.path.join(args.src, "a")
