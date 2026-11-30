@@ -1,6 +1,14 @@
 //! Android OS/System, Audio, SSL/TrustManager, Uri, and core `java/lang/*` + `java/util/*` classes.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::pal;
+use crate::sync::Mutex;
 
 use crate::android::context::InputStreamState;
 use crate::registry::ClassRegistry;
@@ -136,7 +144,7 @@ fn load_system_ca_certs() -> Vec<Vec<u8>> {
     ];
     let contents = CA_PATHS
         .iter()
-        .find_map(|p| std::fs::read_to_string(p).ok());
+        .find_map(|p| pal::fs_read_to_string(p));
     let Some(pem) = contents else {
         return Vec::new();
     };
@@ -357,7 +365,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 let _ = rt.objects.with_object_mut(this, |obj| {
                     *obj = JObjectData::Instance {
                         class_name: "android/os/Handler".to_string(),
-                        state: std::sync::Arc::new(std::sync::Mutex::new(Box::new(HandlerState {
+                        state: Arc::new(Mutex::new(Box::new(HandlerState {
                             looper: looper_ref,
                             callback: NULL_HANDLE,
                         }))),
@@ -384,7 +392,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                     let _ = rt.objects.with_object_mut(this, |obj| {
                         *obj = JObjectData::Instance {
                             class_name: "android/os/Handler".to_string(),
-                            state: std::sync::Arc::new(std::sync::Mutex::new(Box::new(
+                            state: Arc::new(Mutex::new(Box::new(
                                 HandlerState {
                                     looper: looper_ref,
                                     callback: cb_ref,
@@ -727,13 +735,11 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                     format!("lib{name}.so")
                 };
                 let apk_path = rt.config().apk_path;
-                if let Some(app_dir) = std::path::Path::new(&apk_path).parent() {
+                if let Some(app_dir) = pal::path_parent(&apk_path) {
                     for sub in ["lib/arm64", "lib/arm64-v8a", "lib/arm"] {
-                        let cand = app_dir.join(sub).join(&fname);
-                        if cand.is_file() {
-                            return Ok(JniRet::Object(
-                                rt.new_string(cand.to_string_lossy().into_owned()),
-                            ));
+                        let cand = pal::path_join(&pal::path_join(app_dir, sub), &fname);
+                        if pal::fs_is_file(&cand) {
+                            return Ok(JniRet::Object(rt.new_string(cand)));
                         }
                     }
                 }
@@ -804,7 +810,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 let _ = rt.objects.with_object_mut(this, |obj| {
                     *obj = JObjectData::Instance {
                         class_name: "java/lang/StringBuilder".to_string(),
-                        state: std::sync::Arc::new(std::sync::Mutex::new(Box::new(
+                        state: Arc::new(Mutex::new(Box::new(
                             StringBuilderState::default(),
                         ))),
                     };
@@ -882,7 +888,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 let _ = rt.objects.with_object_mut(this, |obj| {
                     *obj = JObjectData::Instance {
                         class_name: "java/lang/Boolean".to_string(),
-                        state: std::sync::Arc::new(std::sync::Mutex::new(Box::new(BoxedBool(v)))),
+                        state: Arc::new(Mutex::new(Box::new(BoxedBool(v)))),
                     };
                 });
                 Ok(JniRet::Void)
@@ -920,18 +926,10 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 Ok(JniRet::Int(h as i32))
             })
             .static_method("currentTimeMillis", "()J", |_, _, _| {
-                let ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_millis() as i64)
-                    .unwrap_or(0);
-                Ok(JniRet::Long(ms))
+                Ok(JniRet::Long(pal::unix_time_millis()))
             })
             .static_method("nanoTime", "()J", |_, _, _| {
-                let ns = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_nanos() as i64)
-                    .unwrap_or(0);
-                Ok(JniRet::Long(ns))
+                Ok(JniRet::Long(pal::unix_time_nanos() as i64))
             })
             .static_method("loadLibrary", "(Ljava/lang/String;)V", |_, _, _| Ok(JniRet::Void))
             .build(),
@@ -991,7 +989,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                     let _ = rt.objects.with_object_mut(this, |obj| {
                         *obj = JObjectData::Instance {
                             class_name: "java/util/Scanner".to_string(),
-                            state: std::sync::Arc::new(std::sync::Mutex::new(Box::new(
+                            state: Arc::new(Mutex::new(Box::new(
                                 ScannerState {
                                     content,
                                     delimiter: String::new(),

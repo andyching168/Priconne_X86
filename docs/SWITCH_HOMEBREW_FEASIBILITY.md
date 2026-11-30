@@ -122,7 +122,7 @@ recompiler 留作 fallback，用在除錯（單步、trace）或真的需要模�
 2. **M1 – 原生 loader** ✅（2026-11-30，實機，`switch/m1_loader`）：通用的 Horizon .so loader 加上 bionic TLS。結果見下方。
    **M1b** ✅（2026-11-30，實機）：原生 bionic 相容層 `switch/bionic/`。結果見下方「M1b 實測結果」。
 3. **M2 – GLES 三角形** ✅（2026-11-30，實機，`switch/m2_gles`）：NDK 風格的 GLES3 小程式，走 ScarletNX 的 `hle_egl.c`／`gles2*.c` → NVK。結果見下方「M2 實測結果」。
-4. **M3 – jni_fake no_std**：先在 Linux 上以 `no_std` 編譯通過，再交叉編到 Switch。
+4. **M3 – jni_fake no_std** ✅（2026-11-30，實機，`switch/m3_jni_fake`）：`jni_fake` 改成零外部依賴的 `no_std + alloc`，交叉編譯至 `aarch64-nintendo-switch-freestanding` 並在實機驗證。結果見下方「M3 實測結果」。
 5. **M4 – Unity 6 開機**，畫面到 Cygames splash。
 6. **M5 – 音訊、影片、網路、登入**。
 
@@ -288,6 +288,27 @@ ScarletNX 的 EGL 和 GLES 2/3 over Vulkan 整包重用，原始碼一行都沒�
 - 只測了單一執行緒的 context。Unity 會在 render thread 上 MakeCurrent，也可能有 shared context。
 - 每次 GL 呼叫的 trampoline 要清空約 900 bytes 的 `CPU` 結構，draw call 很多時可能要只清 handler 會讀的欄位。
 - ETC2 貼圖仍然沒有解碼的備援（見 M0）。
+
+### M3 實測結果：`jni_fake` `no_std` 跑在 Switch 上
+
+`jni_fake` 保持零外部 crate 依賴，透過 `default = ["std"]` feature 同時支援 Linux 桌面版（`std`）與 Switch（`--no-default-features`，`#![no_std]` + `extern crate alloc`）：
+
+- **`jni_fake/src/sync.rs`**：`no_std` 下以 `AtomicU32` 加上 futex PAL（`svcWaitForAddress`／`svcSignalToAddress`）實作 `Mutex`、`RwLock`、`OnceLock`。
+- **`jni_fake/src/pal.rs`**：抽離平台層（log、env、monotonic/wall clock、檔案讀寫與列目錄、建執行緒、sleep、futex、`GlobalAlloc`、`#[panic_handler]`），以及純 Rust 路徑處理。`HashMap`／`HashSet` 全面改用 `alloc::collections::BTreeMap`／`BTreeSet`；`thread_local!`（local frame 堆疊與 pending exception）在 `no_std` 下改以 `threadGetCurHandle()` 作為 key；`webview.rs` 在 `no_std` 下停用 Unix domain socket 連線但保留所有 JNI class 與方法註冊。
+- **`switch/jni_fake_nx/`**：
+  - `pal_nx.c`：用 libnx + newlib 實作 19 個 `jf_pal_*` C hook。
+  - `build_rust.sh`：用 `RUSTC_BOOTSTRAP=1 cargo rustc --release --no-default-features --target aarch64-nintendo-switch-freestanding -Z build-std=core,alloc --lib --crate-type=staticlib` 產出 `libjni_fake.a`（3.3 MiB），由 `switch/build.sh` 在 host 端自動呼叫。
+  - `jni_abi.h`：標準 233-slot JNI 1.6 C ABI header（附 `_Static_assert` 驗證 slot offset），給 host 和 guest `.so` 共用。
+  - `jni_fake_nx.mk`：可重用的 Makefile 片段，供 M3 與後續 M4 直接 include。
+
+驗證結果：
+
+- **Linux**：`cargo test` **36/36 PASS**、`cargo build --release --locked` 與 `cargo check --no-default-features`（`-C panic=abort`）皆 0 warning 通過。
+- **Switch 實機**（`switch/deploy.sh m3_jni_fake`，1.13 MiB `.nro`）：**33/33 PASS**：
+  - 核心 JavaVM／JNIEnv ABI：`GetEnv(1.6)`、`AttachCurrentThread`、`GetVersion`、UTF-8 字串（含日文）、`IntArray` region/elements、`DirectByteBuffer`、Local/Global/WeakGlobal ref 與 `Push/PopLocalFrame` promote、`ThrowNew`／`ExceptionCheck`／`ExceptionOccurred`／`ExceptionClear`。
+  - 內建類別與實機 SD 卡：9 個核心 Android／Unity／Cygames／Media／WebView 類別查表、`TimeNativePlugin` monotonic（`svcSleepThread(25ms)` 實測 25 ms）與 wall clock、`SDPathGetter`、`SharedPreferences` 寫入 `sdmc:/switch/m3_jni_fake/shared_prefs/m3_prefs.xml`（159 bytes）並讀回、`jni_fake_update_display`。
+  - 多執行緒並發：4 條 Horizon 執行緒各跑 250 輪 local frame + 字串 + per-thread exception 隔離測試，**0 errors（41 ms）**。
+  - Android AArch64 guest `.so`（`libjni_guest.so`，經 `so_loader` 載入，0 unresolved）：呼叫 `JNI_OnLoad(vm, NULL)` 回傳 `JNI_VERSION_1_6`，完成 `RegisterNatives(UnityPlayerForActivityOrService.nativeRender)`，並由 host 端 `jni_fake_unity_render_frame()` 經 `invoke_guest_native` 回呼進 guest 函式成功。
 
 ### 開發迴圈（實際用起來的樣子）
 

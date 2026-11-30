@@ -1,16 +1,24 @@
 //! `jni_fake` — JVM-free Rust JNI runtime and Android compatibility shim.
 
+#![cfg_attr(not(feature = "std"), no_std)]
+
+extern crate alloc;
+
 /// Diagnostics printed only when `SNX_JNI_FAKE_DEBUG=1` (method misses, IAB/WebView traces).
 pub fn debug_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("SNX_JNI_FAKE_DEBUG").map(|v| v == "1").unwrap_or(false))
+    static ON: crate::sync::OnceLock<bool> = crate::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::pal::env_var("SNX_JNI_FAKE_DEBUG")
+            .map(|v| v == "1")
+            .unwrap_or(false)
+    })
 }
 
 #[macro_export]
 macro_rules! jf_debug {
     ($($arg:tt)*) => {
         if $crate::debug_enabled() {
-            eprintln!($($arg)*);
+            $crate::jf_eprintln!($($arg)*);
         }
     };
 }
@@ -18,19 +26,25 @@ macro_rules! jf_debug {
 pub mod android;
 pub mod media;
 pub mod object;
+pub mod pal;
 pub mod reflect;
 pub mod registry;
 pub mod stubs;
+pub mod sync;
 pub mod types;
 pub mod unity;
 pub mod vm;
 pub mod webview;
 
-use std::any::Any;
-use std::collections::HashMap;
-use std::ffi::{c_char, c_void, CStr};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::any::Any;
+use core::ffi::{c_char, c_void, CStr};
 
+use crate::sync::{Mutex, OnceLock, RwLock};
 use object::ObjectTable;
 use registry::ClassRegistry;
 use types::*;
@@ -39,7 +53,7 @@ use types::*;
 pub struct JniRuntime {
     pub objects: ObjectTable,
     pub registry: RwLock<ClassRegistry>,
-    pub natives: RwLock<HashMap<(String, String, String), NativeMethodEntry>>,
+    pub natives: RwLock<BTreeMap<(String, String, String), NativeMethodEntry>>,
     pub config: RwLock<RuntimeConfig>,
     pub callbacks: RwLock<JniFakeCallbacks>,
     pub singletons: SingletonMap,
@@ -50,10 +64,10 @@ impl JniRuntime {
         let rt = Self {
             objects: ObjectTable::new(),
             registry: RwLock::new(ClassRegistry::new()),
-            natives: RwLock::new(HashMap::new()),
+            natives: RwLock::new(BTreeMap::new()),
             config: RwLock::new(config),
             callbacks: RwLock::new(callbacks),
-            singletons: RwLock::new(HashMap::new()),
+            singletons: RwLock::new(BTreeMap::new()),
         };
         rt.register_all_builtin_classes();
         rt

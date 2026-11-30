@@ -1,14 +1,22 @@
 //! `net/gree/unitywebview/CWebViewPlugin` Unix domain socket bridge to `scripts/webview_helper.py`.
 
-use std::any::Any;
-use std::collections::BTreeMap;
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use core::any::Any;
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+#[cfg(feature = "std")]
 use std::io::{BufRead, BufReader, Write};
+#[cfg(feature = "std")]
 use std::net::Shutdown;
+#[cfg(feature = "std")]
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 use crate::registry::ClassRegistry;
+#[cfg(feature = "std")]
+use crate::sync::Mutex;
 use crate::types::*;
 use crate::JniRuntime;
 
@@ -37,6 +45,7 @@ struct WebViewState {
     initialized: bool,
     visible: bool,
     headers: BTreeMap<String, String>,
+    #[cfg(feature = "std")]
     stream: Arc<Mutex<Option<UnixStream>>>,
     nav: Arc<SharedNavState>,
 }
@@ -49,6 +58,7 @@ impl Default for WebViewState {
             initialized: false,
             visible: false,
             headers: BTreeMap::new(),
+            #[cfg(feature = "std")]
             stream: Arc::new(Mutex::new(None)),
             nav: Arc::new(SharedNavState::default()),
         }
@@ -56,6 +66,7 @@ impl Default for WebViewState {
 }
 
 impl WebViewState {
+    #[cfg(feature = "std")]
     fn send_json_line(&self, line: &str) {
         if let Ok(mut guard) = self.stream.lock() {
             if let Some(ref mut sock) = *guard {
@@ -70,6 +81,9 @@ impl WebViewState {
             }
         }
     }
+
+    #[cfg(not(feature = "std"))]
+    fn send_json_line(&self, _line: &str) {}
 }
 
 fn with_or_init_instance<T: Any + Send + Default + 'static, R>(
@@ -184,6 +198,7 @@ pub fn format_cmd_simple(cmd: &str, vid: u64) -> String {
 }
 
 /// Locate the value slice right after `"key" :` (ensuring `"key"` is a JSON property name, not a value).
+#[cfg_attr(not(feature = "std"), allow(dead_code))]
 fn find_json_field_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let needle = format!("\"{}\"", key);
     let mut search_start = 0;
@@ -199,6 +214,7 @@ fn find_json_field_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// Extract a string field `"key": "..."` from a flat JSON object line.
+#[cfg_attr(not(feature = "std"), allow(dead_code))]
 fn extract_json_str(line: &str, key: &str) -> Option<String> {
     let after_colon = find_json_field_value(line, key)?;
     if !after_colon.starts_with('"') {
@@ -232,6 +248,7 @@ fn extract_json_str(line: &str, key: &str) -> Option<String> {
     None
 }
 
+#[cfg_attr(not(feature = "std"), allow(dead_code))]
 fn extract_json_bool(line: &str, key: &str) -> Option<bool> {
     let after_colon = find_json_field_value(line, key)?;
     if after_colon.starts_with("true") {
@@ -243,6 +260,7 @@ fn extract_json_bool(line: &str, key: &str) -> Option<bool> {
     }
 }
 
+#[cfg_attr(not(feature = "std"), allow(dead_code))]
 fn extract_json_i32(line: &str, key: &str) -> Option<i32> {
     let after_colon = find_json_field_value(line, key)?;
     let num_str: String = after_colon
@@ -252,6 +270,7 @@ fn extract_json_i32(line: &str, key: &str) -> Option<i32> {
     num_str.parse::<i32>().ok()
 }
 
+#[cfg_attr(not(feature = "std"), allow(dead_code))]
 fn handle_helper_event(rt: &JniRuntime, game_object: &str, nav: &SharedNavState, line: &str) {
     let Some(evt) = extract_json_str(line, "evt") else {
         return;
@@ -315,6 +334,7 @@ fn wv_ctor(rt: &JniRuntime, this: JHandle, _args: &[JniArg]) -> JniResult<JniRet
     Ok(JniRet::Void)
 }
 
+#[cfg(feature = "std")]
 fn wv_init_impl(rt: &JniRuntime, this: JHandle, game_object: String, ua: String) {
     let cfg = rt.config();
     let w = cfg.display_width.max(480);
@@ -359,6 +379,14 @@ fn wv_init_impl(rt: &JniRuntime, this: JHandle, game_object: String, ua: String)
             };
             st.send_json_line(&format_cmd_create(vid, w, h, effective_ua));
         }
+    });
+}
+
+#[cfg(not(feature = "std"))]
+fn wv_init_impl(rt: &JniRuntime, this: JHandle, game_object: String, _ua: String) {
+    with_or_init_instance::<WebViewState, _>(rt, this, |st| {
+        st.game_object = game_object;
+        st.initialized = true;
     });
 }
 
@@ -410,6 +438,7 @@ fn wv_destroy(rt: &JniRuntime, this: JHandle, _args: &[JniArg]) -> JniResult<Jni
         st.send_json_line(&format_cmd_simple("destroy", st.vid));
         st.initialized = false;
         st.visible = false;
+        #[cfg(feature = "std")]
         if let Ok(mut guard) = st.stream.lock() {
             if let Some(sock) = guard.take() {
                 let _ = sock.shutdown(Shutdown::Both);

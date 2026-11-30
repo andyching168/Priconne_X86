@@ -3,14 +3,22 @@
 use crate::registry::ClassRegistry;
 use crate::types::*;
 use crate::JniRuntime;
-use std::collections::HashSet;
-use std::ffi::{c_int, c_void, CString};
-use std::sync::{Mutex, OnceLock};
+use alloc::collections::BTreeSet;
+use alloc::ffi::CString;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::ffi::{c_int, c_void};
 
-static REFLECTION_PROXIES: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
+use crate::sync::{Mutex, OnceLock};
+
+static REFLECTION_PROXIES: OnceLock<Mutex<BTreeSet<i64>>> = OnceLock::new();
 
 fn mark_reflection_proxy(gc_handle: i64) {
-    if let Ok(mut set) = REFLECTION_PROXIES.get_or_init(|| Mutex::new(HashSet::new())).lock() {
+    if let Ok(mut set) = REFLECTION_PROXIES
+        .get_or_init(|| Mutex::new(BTreeSet::new()))
+        .lock()
+    {
         set.insert(gc_handle);
     }
 }

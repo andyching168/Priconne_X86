@@ -1,9 +1,14 @@
 //! MediaCodec / MediaFormat / Image / MediaCodecInfo / Range FFmpeg bridge.
 
-use std::any::Any;
-use std::collections::HashMap;
-use std::ffi::{c_void, CString};
-use std::sync::Arc;
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::ffi::CString;
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::any::Any;
+use core::ffi::c_void;
 
 use crate::registry::ClassRegistry;
 use crate::types::*;
@@ -48,7 +53,7 @@ struct MediaCodecState {
     released: bool,
     input_buffers: Vec<Box<[u8]>>,
     input_in_use: Vec<bool>,
-    output_frames: HashMap<i32, OutputFrameSlot>,
+    output_frames: BTreeMap<i32, OutputFrameSlot>,
 }
 
 impl MediaCodecState {
@@ -71,7 +76,7 @@ impl MediaCodecState {
             released: false,
             input_buffers,
             input_in_use: vec![false; INPUT_POOL_COUNT],
-            output_frames: HashMap::new(),
+            output_frames: BTreeMap::new(),
         }
     }
 }
@@ -94,13 +99,13 @@ fn codec_name_for_mime(mime: &str) -> &'static str {
 #[derive(Default)]
 pub struct MediaFormatState {
     pub mime: String,
-    pub ints: HashMap<String, i32>,
-    pub strings: HashMap<String, String>,
+    pub ints: BTreeMap<String, i32>,
+    pub strings: BTreeMap<String, String>,
 }
 
 impl MediaFormatState {
     fn new_video(mime: String, width: i32, height: i32) -> Self {
-        let mut ints = HashMap::new();
+        let mut ints = BTreeMap::new();
         ints.insert("width".to_string(), width);
         ints.insert("height".to_string(), height);
         ints.insert("color-format".to_string(), COLOR_FORMAT_YUV420_FLEXIBLE);
@@ -110,7 +115,7 @@ impl MediaFormatState {
         ints.insert("crop-top".to_string(), 0);
         ints.insert("crop-right".to_string(), (width - 1).max(0));
         ints.insert("crop-bottom".to_string(), (height - 1).max(0));
-        let mut strings = HashMap::new();
+        let mut strings = BTreeMap::new();
         strings.insert("mime".to_string(), mime.clone());
         Self {
             mime,
@@ -423,7 +428,7 @@ fn mc_dequeue_output_buffer(
             _ => return (INFO_TRY_AGAIN_LATER, None),
         };
 
-        let mut planes: [*mut u8; 3] = [std::ptr::null_mut(); 3];
+        let mut planes: [*mut u8; 3] = [core::ptr::null_mut(); 3];
         let mut strides: [i32; 3] = [0; 3];
         let mut sizes: [i32; 3] = [0; 3];
         let mut out_w: i32 = st.width;

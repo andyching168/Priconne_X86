@@ -1,7 +1,8 @@
 //! Display, Window, View, Surface, Configuration, and Choreographer Android classes.
 
-use std::ffi::c_void;
-use std::sync::atomic::{AtomicI32, Ordering};
+use alloc::vec;
+use core::ffi::c_void;
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use crate::registry::ClassRegistry;
 use crate::types::*;
@@ -42,7 +43,7 @@ impl SurfaceState {
     pub fn as_ptr(&self) -> *mut c_void {
         self.native_window
             .map(|p| p as *mut c_void)
-            .unwrap_or(std::ptr::null_mut())
+            .unwrap_or(core::ptr::null_mut())
     }
 }
 

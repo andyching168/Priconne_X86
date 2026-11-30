@@ -1,11 +1,14 @@
 //! Persistent `android/content/SharedPreferences` & `$Editor` backed by a simple `.kv` file.
 
-use std::collections::HashMap;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 
+use crate::pal;
 use crate::registry::ClassRegistry;
+use crate::sync::Mutex;
 use crate::types::*;
 use crate::JniRuntime;
 
@@ -19,12 +22,12 @@ pub enum PrefValue {
 /// Persistent key-value store for a single SharedPreferences file.
 #[derive(Debug)]
 pub struct PrefsStore {
-    path: PathBuf,
-    entries: HashMap<String, PrefValue>,
+    path: String,
+    entries: BTreeMap<String, PrefValue>,
 }
 
 impl PrefsStore {
-    pub fn open(data_dir: &Path, name: &str) -> Self {
+    pub fn open(data_dir: &str, name: &str) -> Self {
         let safe_name: String = name
             .chars()
             .map(|c| {
@@ -41,22 +44,22 @@ impl PrefsStore {
             format!("{safe_name}.xml")
         };
         // Standard Android layout: <app_data>/shared_prefs/<name>.xml (sibling of <app_data>/files)
-        let base_dir = if data_dir.file_name().and_then(|n| n.to_str()) == Some("files") {
-            data_dir.parent().unwrap_or(data_dir)
+        let base_dir = if pal::path_file_name(data_dir) == Some("files") {
+            pal::path_parent(data_dir).unwrap_or(data_dir)
         } else {
             data_dir
         };
-        let path = base_dir.join("shared_prefs").join(file_name);
+        let path = pal::path_join(&pal::path_join(base_dir, "shared_prefs"), &file_name);
         let mut store = Self {
             path,
-            entries: HashMap::new(),
+            entries: BTreeMap::new(),
         };
         store.load();
         store
     }
 
     pub fn load(&mut self) {
-        let Ok(contents) = fs::read_to_string(&self.path) else {
+        let Some(contents) = pal::fs_read_to_string(&self.path) else {
             return;
         };
         self.entries.clear();
@@ -93,9 +96,9 @@ impl PrefsStore {
         }
     }
 
-    pub fn save(&self) -> std::io::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
+    pub fn save(&self) -> Result<(), ()> {
+        if let Some(parent) = pal::path_parent(&self.path) {
+            pal::fs_create_dir_all(parent)?;
         }
         let mut keys: Vec<&String> = self.entries.keys().collect();
         keys.sort();
@@ -127,7 +130,7 @@ impl PrefsStore {
             }
         }
         out.push_str("</map>\n");
-        fs::write(&self.path, out)
+        pal::fs_write(&self.path, out.as_bytes())
     }
 
     pub fn contains(&self, key: &str) -> bool {
@@ -155,7 +158,7 @@ impl PrefsStore {
         }
     }
 
-    pub fn apply_edits(&mut self, edits: &HashMap<String, Option<PrefValue>>) -> bool {
+    pub fn apply_edits(&mut self, edits: &BTreeMap<String, Option<PrefValue>>) -> bool {
         for (k, v) in edits {
             match v {
                 Some(val) => {
@@ -211,7 +214,7 @@ struct SharedPrefsState {
 
 struct EditorState {
     store: Arc<Mutex<PrefsStore>>,
-    pending: HashMap<String, Option<PrefValue>>,
+    pending: BTreeMap<String, Option<PrefValue>>,
 }
 
 /// Open or retrieve a cached `android/content/SharedPreferences` handle.
@@ -219,7 +222,7 @@ pub fn open_shared_preferences(rt: &JniRuntime, name: &str) -> JHandle {
     let key = format!("prefs:{name}");
     rt.get_or_init_singleton(&key, |r| {
         let data_dir = r.config().data_dir;
-        let store = Arc::new(Mutex::new(PrefsStore::open(Path::new(&data_dir), name)));
+        let store = Arc::new(Mutex::new(PrefsStore::open(&data_dir, name)));
         r.new_instance("android/content/SharedPreferences", SharedPrefsState { store })
     })
 }
@@ -299,13 +302,13 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                     .with_instance::<SharedPrefsState, _>(this, |s| Arc::clone(&s.store))
                     .unwrap_or_else(|| {
                         let data_dir = rt.config().data_dir;
-                        Arc::new(Mutex::new(PrefsStore::open(Path::new(&data_dir), "default")))
+                        Arc::new(Mutex::new(PrefsStore::open(&data_dir, "default")))
                     });
                 let editor = rt.new_instance(
                     "android/content/SharedPreferences$Editor",
                     EditorState {
                         store,
-                        pending: HashMap::new(),
+                        pending: BTreeMap::new(),
                     },
                 );
                 Ok(JniRet::Object(editor))

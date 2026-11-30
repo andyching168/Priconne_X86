@@ -20,7 +20,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
 mod tests {
     use super::*;
     use crate::types::RuntimeConfig;
-    use std::collections::HashMap;
+    use alloc::collections::BTreeMap;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -149,12 +149,13 @@ mod tests {
             std::process::id(),
             nanos
         ));
+        let tmp_dir_str = tmp_dir.to_string_lossy().into_owned();
 
         {
-            let mut store = prefs::PrefsStore::open(&tmp_dir, "player_prefs");
+            let mut store = prefs::PrefsStore::open(&tmp_dir_str, "player_prefs");
             assert!(!store.contains("token"));
 
-            let mut edits = HashMap::new();
+            let mut edits = BTreeMap::new();
             edits.insert(
                 "token".to_string(),
                 Some(prefs::PrefValue::String("abc\tdef\nline2\\end".to_string())),
@@ -166,20 +167,20 @@ mod tests {
 
         // Re-open from disk and verify persistence
         {
-            let mut reloaded = prefs::PrefsStore::open(&tmp_dir, "player_prefs");
+            let mut reloaded = prefs::PrefsStore::open(&tmp_dir_str, "player_prefs");
             assert!(reloaded.contains("token"));
             assert_eq!(reloaded.get_string("token"), Some("abc\tdef\nline2\\end"));
             assert_eq!(reloaded.get_int("volume"), Some(85));
             assert_eq!(reloaded.get_bool("muted"), Some(true));
 
             // Remove a key and persist
-            let mut edits = HashMap::new();
+            let mut edits = BTreeMap::new();
             edits.insert("muted".to_string(), None);
             assert!(reloaded.apply_edits(&edits));
         }
 
         {
-            let after_remove = prefs::PrefsStore::open(&tmp_dir, "player_prefs");
+            let after_remove = prefs::PrefsStore::open(&tmp_dir_str, "player_prefs");
             assert!(!after_remove.contains("muted"));
             assert_eq!(after_remove.get_int("volume"), Some(85));
         }

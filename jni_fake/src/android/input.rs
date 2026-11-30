@@ -1,5 +1,7 @@
 //! Android Input classes: InputEvent, MotionEvent, KeyEvent, KeyCharacterMap, InputDevice, InputManager.
 
+use alloc::vec;
+
 use crate::registry::ClassRegistry;
 use crate::types::*;
 

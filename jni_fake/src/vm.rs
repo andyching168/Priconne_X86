@@ -2,11 +2,16 @@
 
 #![allow(non_snake_case, non_camel_case_types)]
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::ffi::{c_char, c_void, CStr};
-use std::ptr;
-use std::sync::{Mutex, OnceLock};
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use core::ffi::{c_char, c_void, CStr};
+use core::ptr;
+
+use crate::sync::{Mutex, OnceLock};
 
 use crate::types::*;
 use crate::{global_runtime, JniRuntime};
@@ -1060,9 +1065,66 @@ pub fn get_jni_env_ptr() -> *mut c_void {
 // Per-thread Exception State
 // ---------------------------------------------------------------------------
 
-thread_local! {
-    /// Stores a global ref handle to the current thread's pending exception, if any.
-    static PENDING_EXCEPTION: RefCell<Option<JHandle>> = const { RefCell::new(None) };
+#[cfg(feature = "std")]
+mod pending_exc {
+    use super::*;
+    use core::cell::RefCell;
+
+    std::thread_local! {
+        /// Stores a global ref handle to the current thread's pending exception, if any.
+        static PENDING_EXCEPTION: RefCell<Option<JHandle>> = const { RefCell::new(None) };
+    }
+
+    pub fn get() -> Option<JHandle> {
+        PENDING_EXCEPTION.with(|cell| *cell.borrow())
+    }
+
+    pub fn replace(val: Option<JHandle>) -> Option<JHandle> {
+        PENDING_EXCEPTION.with(|cell| core::mem::replace(&mut *cell.borrow_mut(), val))
+    }
+
+    pub fn take() -> Option<JHandle> {
+        PENDING_EXCEPTION.with(|cell| cell.borrow_mut().take())
+    }
+
+    pub fn is_some() -> bool {
+        PENDING_EXCEPTION.with(|cell| cell.borrow().is_some())
+    }
+}
+
+#[cfg(not(feature = "std"))]
+mod pending_exc {
+    use super::*;
+
+    static PENDING_EXCEPTIONS: OnceLock<Mutex<BTreeMap<u64, JHandle>>> = OnceLock::new();
+
+    fn map() -> &'static Mutex<BTreeMap<u64, JHandle>> {
+        PENDING_EXCEPTIONS.get_or_init(|| Mutex::new(BTreeMap::new()))
+    }
+
+    pub fn get() -> Option<JHandle> {
+        let tid = crate::pal::current_thread_id();
+        map().lock().unwrap().get(&tid).copied()
+    }
+
+    pub fn replace(val: Option<JHandle>) -> Option<JHandle> {
+        let tid = crate::pal::current_thread_id();
+        let mut guard = map().lock().unwrap();
+        match val {
+            Some(h) => guard.insert(tid, h),
+            None => guard.remove(&tid),
+        }
+    }
+
+    pub fn take() -> Option<JHandle> {
+        let tid = crate::pal::current_thread_id();
+        map().lock().unwrap().remove(&tid)
+    }
+
+    pub fn is_some() -> bool {
+        let tid = crate::pal::current_thread_id();
+        map().lock().unwrap().contains_key(&tid)
+    }
 }
 
 fn set_pending_exception_handle(rt: &JniRuntime, handle: JHandle) {
@@ -1076,20 +1138,8 @@ fn set_pending_exception_handle(rt: &JniRuntime, handle: JHandle) {
             Some(g)
         }
     };
-    PENDING_EXCEPTION.with(|cell| {
-        if let Some(old) = cell.borrow_mut().replace_opt(global) {
-            rt.objects.delete_global_ref(old);
-        }
-    });
-}
-
-trait OptionReplaceExt<T> {
-    fn replace_opt(&mut self, val: Option<T>) -> Option<T>;
-}
-
-impl<T> OptionReplaceExt<T> for Option<T> {
-    fn replace_opt(&mut self, val: Option<T>) -> Option<T> {
-        std::mem::replace(self, val)
+    if let Some(old) = pending_exc::replace(global) {
+        rt.objects.delete_global_ref(old);
     }
 }
 
@@ -1103,15 +1153,13 @@ pub fn throw_exception(rt: &JniRuntime, exc: &JniException) {
 }
 
 fn clear_pending_exception(rt: &JniRuntime) {
-    PENDING_EXCEPTION.with(|cell| {
-        if let Some(old) = cell.borrow_mut().take() {
-            rt.objects.delete_global_ref(old);
-        }
-    });
+    if let Some(old) = pending_exc::take() {
+        rt.objects.delete_global_ref(old);
+    }
 }
 
 fn has_pending_exception() -> bool {
-    PENDING_EXCEPTION.with(|cell| cell.borrow().is_some())
+    pending_exc::is_some()
 }
 
 // ---------------------------------------------------------------------------
@@ -1129,19 +1177,19 @@ enum PinnedArray {
     Double(Box<[jdouble]>),
 }
 
-fn utf8_pins() -> &'static Mutex<HashMap<usize, Box<[u8]>>> {
-    static MAP: OnceLock<Mutex<HashMap<usize, Box<[u8]>>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+fn utf8_pins() -> &'static Mutex<BTreeMap<usize, Box<[u8]>>> {
+    static MAP: OnceLock<Mutex<BTreeMap<usize, Box<[u8]>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-fn utf16_pins() -> &'static Mutex<HashMap<usize, Box<[jchar]>>> {
-    static MAP: OnceLock<Mutex<HashMap<usize, Box<[jchar]>>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+fn utf16_pins() -> &'static Mutex<BTreeMap<usize, Box<[jchar]>>> {
+    static MAP: OnceLock<Mutex<BTreeMap<usize, Box<[jchar]>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-fn array_pins() -> &'static Mutex<HashMap<usize, PinnedArray>> {
-    static MAP: OnceLock<Mutex<HashMap<usize, PinnedArray>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+fn array_pins() -> &'static Mutex<BTreeMap<usize, PinnedArray>> {
+    static MAP: OnceLock<Mutex<BTreeMap<usize, PinnedArray>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
 // ---------------------------------------------------------------------------
@@ -1526,7 +1574,7 @@ unsafe extern "C" fn env_throw_new(
 
 unsafe extern "C" fn env_exception_occurred(_env: *mut JNIEnv) -> jthrowable {
     let rt = global_runtime();
-    let g = PENDING_EXCEPTION.with(|cell| *cell.borrow());
+    let g = pending_exc::get();
     match g {
         Some(h) => handle_to_jobject(rt.objects.new_local_ref(h)),
         None => ptr::null_mut(),
@@ -1535,17 +1583,17 @@ unsafe extern "C" fn env_exception_occurred(_env: *mut JNIEnv) -> jthrowable {
 
 unsafe extern "C" fn env_exception_describe(_env: *mut JNIEnv) {
     let rt = global_runtime();
-    let g = PENDING_EXCEPTION.with(|cell| *cell.borrow());
+    let g = pending_exc::get();
     if let Some(h) = g {
         rt.objects.with_object(h, |obj| match obj {
             JObjectData::Throwable {
                 class_name,
                 message,
             } => {
-                eprintln!("[jni_fake] Exception in thread: {class_name}: {message}");
+                crate::jf_eprintln!("[jni_fake] Exception in thread: {class_name}: {message}");
             }
             other => {
-                eprintln!("[jni_fake] Exception in thread: {}", other.class_name());
+                crate::jf_eprintln!("[jni_fake] Exception in thread: {}", other.class_name());
             }
         });
     }
@@ -1557,7 +1605,7 @@ unsafe extern "C" fn env_exception_clear(_env: *mut JNIEnv) {
 
 unsafe extern "C" fn env_fatal_error(_env: *mut JNIEnv, msg: *const c_char) {
     let s = read_cstr(msg);
-    eprintln!("[jni_fake] FatalError: {s}");
+    crate::jf_eprintln!("[jni_fake] FatalError: {s}");
 }
 
 unsafe extern "C" fn env_exception_check(_env: *mut JNIEnv) -> jboolean {
@@ -2150,7 +2198,7 @@ unsafe extern "C" fn env_new_string(
     let s = if unicode_chars.is_null() || len <= 0 {
         String::new()
     } else {
-        let slice = std::slice::from_raw_parts(unicode_chars, len as usize);
+        let slice = core::slice::from_raw_parts(unicode_chars, len as usize);
         String::from_utf16_lossy(slice)
     };
     handle_to_jobject(global_runtime().new_string(s))

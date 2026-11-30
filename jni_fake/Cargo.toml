@@ -9,4 +9,8 @@ description = "JVM-free Rust JNI runtime and Android compatibility shim for Scar
 name = "jni_fake"
 crate-type = ["rlib", "staticlib", "cdylib"]
 
+[features]
+default = ["std"]
+std = []
+
 [dependencies]

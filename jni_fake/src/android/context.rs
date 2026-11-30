@@ -1,7 +1,15 @@
 //! Core Android Context, Activity, AssetManager, Resources, PackageManager, and File classes.
 
-use std::path::Path;
-use std::sync::atomic::{AtomicI32, Ordering};
+use alloc::boxed::Box;
+use alloc::ffi::CString;
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicI32, Ordering};
+
+use crate::pal;
+use crate::sync::Mutex;
 
 use crate::android::prefs;
 use crate::registry::ClassRegistry;
@@ -81,17 +89,14 @@ pub fn resolve_resource_id(name: &str, def_type: &str, def_package: &str) -> i32
 
 fn read_asset_bytes(rt: &JniRuntime, asset_path: &str) -> Vec<u8> {
     let cfg = rt.config();
+    let apk_parent = pal::path_parent(&cfg.apk_path).unwrap_or(".");
     let candidates = [
-        Path::new(&cfg.data_dir).join("assets").join(asset_path),
-        Path::new(&cfg.apk_path)
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("assets")
-            .join(asset_path),
-        Path::new(asset_path).to_path_buf(),
+        pal::path_join(&pal::path_join(&cfg.data_dir, "assets"), asset_path),
+        pal::path_join(&pal::path_join(apk_parent, "assets"), asset_path),
+        asset_path.to_string(),
     ];
     for p in &candidates {
-        if let Ok(bytes) = std::fs::read(p) {
+        if let Some(bytes) = pal::fs_read(p) {
             return bytes;
         }
     }
@@ -169,9 +174,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 let base = rt.config().data_dir;
                 let sub = args.first().and_then(|a| rt.get_string(a.as_handle()));
                 let path = match sub {
-                    Some(ref s) if !s.is_empty() => {
-                        Path::new(&base).join(s).to_string_lossy().into_owned()
-                    }
+                    Some(ref s) if !s.is_empty() => pal::path_join(&base, s),
                     _ => base,
                 };
                 Ok(JniRet::Object(new_file(rt, path)))
@@ -195,10 +198,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 Ok(JniRet::Object(h))
             })
             .method("getObbDirs", "()[Ljava/io/File;", |rt, _, _| {
-                let obb = Path::new(&rt.config().external_files_dir)
-                    .join("obb")
-                    .to_string_lossy()
-                    .into_owned();
+                let obb = pal::path_join(&rt.config().external_files_dir, "obb");
                 let f = new_file(rt, obb);
                 let arr = rt.new_object_array("java/io/File", vec![f]);
                 Ok(JniRet::Object(arr))
@@ -381,11 +381,11 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                     .unwrap_or_default();
                 let mut data = Vec::new();
                 if let Some(read_fn) = rt.callbacks().read_asset {
-                    if let Ok(cpath) = std::ffi::CString::new(name.as_str()) {
+                    if let Ok(cpath) = CString::new(name.as_str()) {
                         let mut len: usize = 0;
                         let ptr = read_fn(cpath.as_ptr(), &mut len);
                         if !ptr.is_null() && len > 0 {
-                            data = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+                            data = unsafe { core::slice::from_raw_parts(ptr, len) }.to_vec();
                         }
                         if !ptr.is_null() {
                             if let Some(free_fn) = rt.callbacks().free_asset {
@@ -496,19 +496,13 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 |rt, _| {
                     let apk_path = rt.config().apk_path;
                     let mut splits: Vec<JHandle> = Vec::new();
-                    if let Some(app_dir) = Path::new(&apk_path).parent() {
-                        if let Ok(rd) = std::fs::read_dir(app_dir) {
-                            let mut paths: Vec<String> = rd
-                                .flatten()
-                                .map(|e| e.path())
-                                .filter(|p| {
-                                    p.is_file()
-                                        && p.file_name()
-                                            .and_then(|n| n.to_str())
-                                            .map(|n| n.starts_with("split_") && n.ends_with(".apk"))
-                                            .unwrap_or(false)
-                                })
-                                .map(|p| p.to_string_lossy().into_owned())
+                    if let Some(app_dir) = pal::path_parent(&apk_path) {
+                        if let Some(entries) = pal::fs_list_dir(app_dir) {
+                            let mut paths: Vec<String> = entries
+                                .into_iter()
+                                .filter(|n| n.starts_with("split_") && n.ends_with(".apk"))
+                                .map(|n| pal::path_join(app_dir, &n))
+                                .filter(|p| pal::fs_is_file(p))
                                 .collect();
                             paths.sort();
                             for p in paths {
@@ -593,7 +587,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 let _ = rt.objects.with_object_mut(this, |obj| {
                     *obj = JObjectData::Instance {
                         class_name: "java/io/File".to_string(),
-                        state: std::sync::Arc::new(std::sync::Mutex::new(Box::new(FileState {
+                        state: Arc::new(Mutex::new(Box::new(FileState {
                             path: p,
                         }))),
                     };
@@ -621,9 +615,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
             .method("getParent", "()Ljava/lang/String;", |rt, this, _| {
                 let parent = rt
                     .with_instance::<FileState, _>(this, |s| {
-                        Path::new(&s.path)
-                            .parent()
-                            .map(|p| p.to_string_lossy().into_owned())
+                        pal::path_parent(&s.path).map(|p| p.to_string())
                     })
                     .flatten();
                 match parent {
@@ -680,7 +672,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 "(Ljava/lang/CharSequence;)Landroid/app/AlertDialog$Builder;",
                 |rt, this, args| {
                     if let Some(s) = args.first().and_then(|a| rt.get_string(a.as_handle())) {
-                        eprintln!("[jni_fake/AlertDialog] Title: {s}");
+                        crate::jf_eprintln!("[jni_fake/AlertDialog] Title: {s}");
                     }
                     Ok(JniRet::Object(this))
                 },
@@ -690,7 +682,7 @@ pub fn register_classes(reg: &mut ClassRegistry) {
                 "(Ljava/lang/CharSequence;)Landroid/app/AlertDialog$Builder;",
                 |rt, this, args| {
                     if let Some(s) = args.first().and_then(|a| rt.get_string(a.as_handle())) {
-                        eprintln!("[jni_fake/AlertDialog] Message: {s}");
+                        crate::jf_eprintln!("[jni_fake/AlertDialog] Message: {s}");
                     }
                     Ok(JniRet::Object(this))
                 },

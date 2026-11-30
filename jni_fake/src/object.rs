@@ -1,10 +1,12 @@
 //! Thread-safe handle table for JNI objects (`ObjectTable`).
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock, Weak};
+use alloc::collections::BTreeMap;
+use alloc::string::{String, ToString};
+use alloc::sync::{Arc, Weak};
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
+use crate::sync::RwLock;
 use crate::types::*;
 
 /// JNI `jobjectRefType` constants (JNI 1.6).
@@ -45,16 +47,90 @@ impl HandleRef {
     }
 }
 
-thread_local! {
-    /// Per-thread local frame stacks keyed by `ObjectTable::table_id`.
-    static LOCAL_FRAMES: RefCell<HashMap<u64, Vec<Vec<JHandle>>>> = RefCell::new(HashMap::new());
+#[cfg(feature = "std")]
+mod local_frames {
+    use super::*;
+    use core::cell::RefCell;
+
+    std::thread_local! {
+        /// Per-thread local frame stacks keyed by `ObjectTable::table_id`.
+        static LOCAL_FRAMES: RefCell<BTreeMap<u64, Vec<Vec<JHandle>>>> =
+            const { RefCell::new(BTreeMap::new()) };
+    }
+
+    pub fn record(table_id: u64, h: JHandle) {
+        LOCAL_FRAMES.with(|cell| {
+            let mut map = cell.borrow_mut();
+            if let Some(frames) = map.get_mut(&table_id) {
+                if let Some(top) = frames.last_mut() {
+                    top.push(h);
+                }
+            }
+        });
+    }
+
+    pub fn push(table_id: u64, cap: usize) {
+        LOCAL_FRAMES.with(|cell| {
+            let mut map = cell.borrow_mut();
+            map.entry(table_id).or_default().push(Vec::with_capacity(cap));
+        });
+    }
+
+    pub fn pop(table_id: u64) -> Option<Vec<JHandle>> {
+        LOCAL_FRAMES.with(|cell| {
+            let mut map = cell.borrow_mut();
+            let frame = map.get_mut(&table_id).and_then(|frames| frames.pop());
+            if map.get(&table_id).is_some_and(|frames| frames.is_empty()) {
+                map.remove(&table_id);
+            }
+            frame
+        })
+    }
+}
+
+#[cfg(not(feature = "std"))]
+mod local_frames {
+    use super::*;
+    use crate::sync::{Mutex, OnceLock};
+
+    static LOCAL_FRAMES: OnceLock<Mutex<BTreeMap<(u64, u64), Vec<Vec<JHandle>>>>> = OnceLock::new();
+
+    fn map() -> &'static Mutex<BTreeMap<(u64, u64), Vec<Vec<JHandle>>>> {
+        LOCAL_FRAMES.get_or_init(|| Mutex::new(BTreeMap::new()))
+    }
+
+    pub fn record(table_id: u64, h: JHandle) {
+        let key = (crate::pal::current_thread_id(), table_id);
+        let mut guard = map().lock().unwrap();
+        if let Some(frames) = guard.get_mut(&key) {
+            if let Some(top) = frames.last_mut() {
+                top.push(h);
+            }
+        }
+    }
+
+    pub fn push(table_id: u64, cap: usize) {
+        let key = (crate::pal::current_thread_id(), table_id);
+        let mut guard = map().lock().unwrap();
+        guard.entry(key).or_default().push(Vec::with_capacity(cap));
+    }
+
+    pub fn pop(table_id: u64) -> Option<Vec<JHandle>> {
+        let key = (crate::pal::current_thread_id(), table_id);
+        let mut guard = map().lock().unwrap();
+        let frame = guard.get_mut(&key).and_then(|frames| frames.pop());
+        if guard.get(&key).is_some_and(|frames| frames.is_empty()) {
+            guard.remove(&key);
+        }
+        frame
+    }
 }
 
 /// Thread-safe handle table managing JNI local, global, and weak global references.
 pub struct ObjectTable {
     table_id: u64,
     next_id: AtomicU64,
-    handles: RwLock<HashMap<JHandle, HandleRef>>,
+    handles: RwLock<BTreeMap<JHandle, HandleRef>>,
 }
 
 impl Default for ObjectTable {
@@ -68,7 +144,7 @@ impl ObjectTable {
         Self {
             table_id: NEXT_TABLE_ID.fetch_add(1, Ordering::Relaxed),
             next_id: AtomicU64::new(1),
-            handles: RwLock::new(HashMap::new()),
+            handles: RwLock::new(BTreeMap::new()),
         }
     }
 
@@ -78,15 +154,7 @@ impl ObjectTable {
     }
 
     fn record_local_in_frame(&self, h: JHandle) {
-        let tid = self.table_id;
-        LOCAL_FRAMES.with(|cell| {
-            let mut map = cell.borrow_mut();
-            if let Some(frames) = map.get_mut(&tid) {
-                if let Some(top) = frames.last_mut() {
-                    top.push(h);
-                }
-            }
-        });
+        local_frames::record(self.table_id, h);
     }
 
     fn alloc_local_arc(&self, arc: Arc<RwLock<JObjectData>>) -> JHandle {
@@ -186,24 +254,12 @@ impl ObjectTable {
         } else {
             16
         };
-        let tid = self.table_id;
-        LOCAL_FRAMES.with(|cell| {
-            let mut map = cell.borrow_mut();
-            map.entry(tid).or_default().push(Vec::with_capacity(cap));
-        });
+        local_frames::push(self.table_id, cap);
         JNI_OK
     }
 
     pub fn pop_local_frame(&self, result: JHandle) -> JHandle {
-        let tid = self.table_id;
-        let popped = LOCAL_FRAMES.with(|cell| {
-            let mut map = cell.borrow_mut();
-            let frame = map.get_mut(&tid).and_then(|frames| frames.pop());
-            if map.get(&tid).is_some_and(|frames| frames.is_empty()) {
-                map.remove(&tid);
-            }
-            frame
-        });
+        let popped = local_frames::pop(self.table_id);
 
         let Some(frame_handles) = popped else {
             return result;

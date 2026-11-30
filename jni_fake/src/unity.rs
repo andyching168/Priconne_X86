@@ -1,11 +1,18 @@
 //! Unity 6 Classes, RegisterNatives bindings & Host-callable Lifecycle Driver.
 
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use alloc::ffi::CString;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::ffi::{c_char, c_int, c_void};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use crate::pal;
 use crate::registry::ClassRegistry;
+use crate::sync::{Mutex, OnceLock};
 use crate::types::*;
 use crate::JniRuntime;
-use std::collections::VecDeque;
-use std::ffi::{c_char, c_int, c_void, CString};
-use std::sync::{Mutex, OnceLock};
 
 // ---------------------------------------------------------------------------
 // State structs for host-constructed Android objects
@@ -41,26 +48,22 @@ static FRAME_CALLBACKS: OnceLock<Mutex<VecDeque<JHandle>>> = OnceLock::new();
 static HANDLER_MESSAGES: OnceLock<Mutex<VecDeque<(JHandle, JHandle)>>> = OnceLock::new();
 static MAIN_THREAD_PROXY_CBS: OnceLock<Mutex<VecDeque<(JHandle, String, Vec<JHandle>)>>> =
     OnceLock::new();
-static LOOPER_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LOOPER_STARTED: AtomicBool = AtomicBool::new(false);
 
 fn ensure_looper_thread() {
     if LOOPER_STARTED
-        .compare_exchange(
-            false,
-            true,
-            std::sync::atomic::Ordering::SeqCst,
-            std::sync::atomic::Ordering::SeqCst,
-        )
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok()
     {
-        let _ = std::thread::Builder::new()
-            .name("jni_fake_looper".to_string())
-            .stack_size(8 * 1024 * 1024)
-            .spawn(|| loop {
+        let _ = pal::spawn_thread(
+            "jni_fake_looper",
+            8 * 1024 * 1024,
+            Box::new(|| loop {
                 let rt = crate::global_runtime();
                 pump_main_loop(rt);
-                std::thread::sleep(std::time::Duration::from_millis(8));
-            });
+                pal::sleep_ms(8);
+            }),
+        );
     }
 }
 

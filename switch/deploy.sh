@@ -63,7 +63,11 @@ if [ "$NO_BUILD" = 0 ]; then
         echo "==> sync + build on $BUILD_HOST"
         rsync -a --delete --exclude build --exclude out --exclude /tools --exclude '*.nro' \
             "$HERE/" "$BUILD_HOST:$BUILD_DIR/switch/"
-        ssh "$BUILD_HOST" "cd $BUILD_DIR && ./switch/build.sh $TARGET -j\$(nproc)" | tail -3
+        if [ -d "$HERE/../jni_fake" ]; then
+            rsync -a --delete --exclude target \
+                "$HERE/../jni_fake/" "$BUILD_HOST:$BUILD_DIR/jni_fake/"
+        fi
+        ssh "$BUILD_HOST" "cd $BUILD_DIR && ./switch/build.sh $TARGET -j\$(nproc)" | tail -5
         scp -q "$BUILD_HOST:$BUILD_DIR/switch/$TARGET/$TARGET.nro" "$NRO"
     else
         "$HERE/build.sh" "$TARGET" -j"$(nproc)"

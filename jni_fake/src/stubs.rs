@@ -1,16 +1,18 @@
 //! Utility plugins & generic Tier 2 third-party SDK stubs.
 
-use std::sync::OnceLock;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use alloc::vec;
 
+use crate::pal;
 use crate::registry::ClassRegistry;
+use crate::sync::OnceLock;
 use crate::types::*;
 use crate::JniRuntime;
 
-static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
+static MONOTONIC_EPOCH_NS: OnceLock<u64> = OnceLock::new();
 
-fn monotonic_epoch() -> Instant {
-    *MONOTONIC_EPOCH.get_or_init(Instant::now)
+fn monotonic_elapsed_ns() -> u64 {
+    let start = *MONOTONIC_EPOCH_NS.get_or_init(pal::monotonic_nanos);
+    pal::monotonic_nanos().saturating_sub(start)
 }
 
 fn noop_void(_rt: &JniRuntime, _this: JHandle, _args: &[JniArg]) -> JniResult<JniRet> {
@@ -57,7 +59,7 @@ fn time_elapsed_realtime_sec(
     _this: JHandle,
     _args: &[JniArg],
 ) -> JniResult<JniRet> {
-    let secs = monotonic_epoch().elapsed().as_secs() as i64;
+    let secs = (monotonic_elapsed_ns() / 1_000_000_000) as i64;
     Ok(JniRet::Long(secs))
 }
 
@@ -66,7 +68,7 @@ fn time_elapsed_realtime_ms(
     _this: JHandle,
     _args: &[JniArg],
 ) -> JniResult<JniRet> {
-    let ms = monotonic_epoch().elapsed().as_millis() as i64;
+    let ms = (monotonic_elapsed_ns() / 1_000_000) as i64;
     Ok(JniRet::Long(ms))
 }
 
@@ -75,24 +77,16 @@ fn time_elapsed_realtime_ns(
     _this: JHandle,
     _args: &[JniArg],
 ) -> JniResult<JniRet> {
-    let ns = monotonic_epoch().elapsed().as_nanos() as i64;
+    let ns = monotonic_elapsed_ns() as i64;
     Ok(JniRet::Long(ns))
 }
 
 fn time_current_millis(_rt: &JniRuntime, _this: JHandle, _args: &[JniArg]) -> JniResult<JniRet> {
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    Ok(JniRet::Long(ms))
+    Ok(JniRet::Long(pal::unix_time_millis()))
 }
 
 fn time_current_secs(_rt: &JniRuntime, _this: JHandle, _args: &[JniArg]) -> JniResult<JniRet> {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    Ok(JniRet::Long(secs))
+    Ok(JniRet::Long(pal::unix_time_secs()))
 }
 
 fn time_elapsed_secs_f64(
@@ -100,7 +94,7 @@ fn time_elapsed_secs_f64(
     _this: JHandle,
     _args: &[JniArg],
 ) -> JniResult<JniRet> {
-    let secs = monotonic_epoch().elapsed().as_secs_f64();
+    let secs = (monotonic_elapsed_ns() as f64) / 1_000_000_000.0;
     Ok(JniRet::Double(secs))
 }
 
@@ -188,7 +182,7 @@ fn gms_achievements_client(
 
 pub fn register_classes(reg: &mut ClassRegistry) {
     // Ensure monotonic epoch is initialized at startup
-    let _ = monotonic_epoch();
+    let _ = monotonic_elapsed_ns();
 
     // 1. Cygames SDPathGetter
     reg.register(

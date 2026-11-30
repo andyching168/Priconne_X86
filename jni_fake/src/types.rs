@@ -1,9 +1,14 @@
 #![allow(non_camel_case_types, dead_code)]
 
-use std::any::Any;
-use std::collections::HashMap;
-use std::ffi::{c_char, c_int, c_void, CStr};
-use std::sync::{Arc, Mutex, RwLock};
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::any::Any;
+use core::ffi::{c_char, c_int, c_void, CStr};
+
+use crate::sync::{Mutex, RwLock};
 
 // ---------------------------------------------------------------------------
 // Standard JNI C ABI primitive types & constants
@@ -665,4 +670,4 @@ pub struct JniFakeCallbacks {
 }
 
 /// Shared key-value store for static mutable fields or singleton handles.
-pub type SingletonMap = RwLock<HashMap<String, JHandle>>;
+pub type SingletonMap = RwLock<BTreeMap<String, JHandle>>;

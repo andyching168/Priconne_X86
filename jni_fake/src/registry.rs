@@ -1,10 +1,13 @@
 //! Static & dynamic Class/Method/Field Registry with hierarchy resolution.
 
 use crate::types::*;
-use std::collections::{HashMap, HashSet, VecDeque};
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 pub struct ClassRegistry {
-    classes: HashMap<String, &'static ClassDesc>,
+    classes: BTreeMap<String, &'static ClassDesc>,
 }
 
 impl Default for ClassRegistry {
@@ -16,7 +19,7 @@ impl Default for ClassRegistry {
 impl ClassRegistry {
     pub fn new() -> Self {
         Self {
-            classes: HashMap::new(),
+            classes: BTreeMap::new(),
         }
     }
 
@@ -64,7 +67,7 @@ impl ClassRegistry {
     /// implicitly fall back to `java/lang/Object` for non-constructor methods.
     fn collect_hierarchy(&self, class_name: &str, include_parents: bool) -> Vec<&'static ClassDesc> {
         let mut result = Vec::new();
-        let mut visited: HashSet<String> = HashSet::new();
+        let mut visited: BTreeSet<String> = BTreeSet::new();
         let mut queue: VecDeque<String> = VecDeque::new();
 
         let start = if class_name.contains('.') {
@@ -282,7 +285,7 @@ impl ClassRegistry {
         }
 
         // Walk superclass and interface graph with cycle guard
-        let mut visited: HashSet<String> = HashSet::new();
+        let mut visited: BTreeSet<String> = BTreeSet::new();
         let mut queue: VecDeque<String> = VecDeque::new();
         queue.push_back(sub);
 
