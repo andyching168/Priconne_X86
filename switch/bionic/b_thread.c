@@ -551,40 +551,65 @@ int bthread_sigsuspend(void) {
 
 typedef struct SigHelperJob {
     Thread               thread;
+    CondVar              cv;    // the worker waits here for state 2
     BThread*             target;
     int                  sig;
     void*                fn;
     ThreadContext        ctx;
-    int                  state; // 0 = free, 1 = running, 2 = zombie (ready to join)
+    int                  state; // 0 = free, 1 = taken (being filled in), 2 = go: the worker runs it, then sets 0
 } SigHelperJob;
 
 static SigHelperJob g_sig_pool[SIG_POOL_MAX];
 static _Alignas(0x1000) uint8_t g_sig_stacks[SIG_POOL_MAX][SIG_STACK_SIZE];
 static Mutex g_sig_pool_lock;
 
-static void reap_sig_zombies(void) {
+// The helpers are persistent threads, started once before the first pause. libnx's threadCreate/threadClose take
+// virtmemLock and libnx's thread-list mutex; a guest thread paused by Boehm GC while it holds one of those (inside
+// bionic's mmap, or while creating a thread) would deadlock the GC thread forever if it created or closed a helper while
+// any thread is paused. So nothing here creates, closes or joins a thread once the world starts stopping.
+static void sig_helper_entry(void* raw);
+static bool g_sig_pool_ready;
+
+static void sig_worker_main(void* raw) {
+    SigHelperJob* j = (SigHelperJob*)raw;
+    for (;;) {
+        mutexLock(&g_sig_pool_lock);
+        while (j->state != 2) condvarWait(&j->cv, &g_sig_pool_lock);
+        mutexUnlock(&g_sig_pool_lock);
+        sig_helper_entry(j);
+        mutexLock(&g_sig_pool_lock);
+        j->state = 0;
+        mutexUnlock(&g_sig_pool_lock);
+    }
+}
+
+// start every helper; called by pthread_kill only while it has not paused anything yet
+static void start_sig_pool(void) {
+    if (__atomic_load_n(&g_sig_pool_ready, __ATOMIC_ACQUIRE)) return;
     mutexLock(&g_sig_pool_lock);
-    for (int i = 0; i < SIG_POOL_MAX; i++) {
-        if (g_sig_pool[i].state == 2) {
-            threadWaitForExit(&g_sig_pool[i].thread);
-            threadClose(&g_sig_pool[i].thread);
-            g_sig_pool[i].state = 0;
+    if (!g_sig_pool_ready) {
+        for (int i = 0; i < SIG_POOL_MAX; i++) {
+            SigHelperJob* j = &g_sig_pool[i];
+            condvarInit(&j->cv);
+            j->state = 3; // 3 = no worker
+            if (R_SUCCEEDED(threadCreate(&j->thread, sig_worker_main, j, g_sig_stacks[i], SIG_STACK_SIZE, 0x2B, -2))) {
+                j->state = 0;
+                if (R_FAILED(threadStart(&j->thread))) {
+                    threadClose(&j->thread);
+                    j->state = 3;
+                }
+            }
         }
+        __atomic_store_n(&g_sig_pool_ready, true, __ATOMIC_RELEASE);
     }
     mutexUnlock(&g_sig_pool_lock);
 }
 
-static SigHelperJob* alloc_sig_job(int* out_idx) {
+static SigHelperJob* alloc_sig_job(void) {
     mutexLock(&g_sig_pool_lock);
     for (int i = 0; i < SIG_POOL_MAX; i++) {
-        if (g_sig_pool[i].state == 2) {
-            threadWaitForExit(&g_sig_pool[i].thread);
-            threadClose(&g_sig_pool[i].thread);
-            g_sig_pool[i].state = 0;
-        }
         if (g_sig_pool[i].state == 0) {
             g_sig_pool[i].state = 1;
-            *out_idx = i;
             mutexUnlock(&g_sig_pool_lock);
             return &g_sig_pool[i];
         }
@@ -637,13 +662,9 @@ static void sig_helper_entry(void* raw) {
     condvarWakeAll(&t->sig_cv);
     mutexUnlock(&t->sig_lock);
 
-    mutexLock(&g_sig_pool_lock);
-    j->state = 2; // zombie: ready to be joined & reused without touching heap
-    mutexUnlock(&g_sig_pool_lock);
 }
 
 static int b_pthread_kill(BThread* t, int sig) {
-    reap_sig_zombies();
     if (!t || t->magic != BTHREAD_MAGIC) return L_ESRCH;
     if (sig == 0) return (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) & BT_EXITED) ? L_ESRCH : 0;
     if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) & BT_EXITED) return L_ESRCH;
@@ -672,10 +693,19 @@ static int b_pthread_kill(BThread* t, int sig) {
         return 0;
     }
 
-    // Target is running (e.g. Boehm GC sending SIGPWR to suspend):
-    // Allocate job + static stack from pool (NEVER calls malloc/memalign while any thread is paused!).
-    int pool_idx = -1;
-    SigHelperJob* job = alloc_sig_job(&pool_idx);
+    // Target is running (e.g. Boehm GC sending SIGPWR to suspend). Take a helper from the pool: no malloc, no thread
+    // creation, nothing that takes a lock a paused thread may hold. The pool starts on the first suspend, when nothing is
+    // paused yet (sig_lock is dropped meanwhile, since starting threads takes libnx's locks).
+    if (!__atomic_load_n(&g_sig_pool_ready, __ATOMIC_ACQUIRE)) {
+        mutexUnlock(&t->sig_lock);
+        start_sig_pool();
+        mutexLock(&t->sig_lock);
+        if (t->sig_paused) { // cannot happen (one GC thread sends these), but never pause twice
+            mutexUnlock(&t->sig_lock);
+            return 0;
+        }
+    }
+    SigHelperJob* job = alloc_sig_job();
     if (!job) {
         mutexUnlock(&t->sig_lock);
         return L_EAGAIN;
@@ -698,17 +728,10 @@ static int b_pthread_kill(BThread* t, int sig) {
     t->sig_helper_done = false;
     mutexUnlock(&t->sig_lock);
 
-    rc = threadCreate(&job->thread, sig_helper_entry, job, g_sig_stacks[pool_idx], SIG_STACK_SIZE, 0x2B, -2);
-    if (R_FAILED(rc) || R_FAILED(threadStart(&job->thread))) {
-        mutexLock(&t->sig_lock);
-        t->sig_paused = false;
-        svcSetThreadActivity(t->nx_handle, ThreadActivity_Runnable);
-        mutexUnlock(&t->sig_lock);
-        mutexLock(&g_sig_pool_lock);
-        job->state = 0;
-        mutexUnlock(&g_sig_pool_lock);
-        return L_EAGAIN;
-    }
+    mutexLock(&g_sig_pool_lock);
+    job->state = 2;
+    condvarWakeAll(&job->cv);
+    mutexUnlock(&g_sig_pool_lock);
     return 0;
 }
 
