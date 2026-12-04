@@ -10,9 +10,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 const MAX_LOG_LINES: usize = 600;
 const JNI_FAKE_LIB: &str = "work/build-android/libjni_fake.so";
+const LOW_MEM_MALLOC_CONF: &str = "dirty_decay_ms:1000,muzzy_decay_ms:1000,narenas:4";
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)] // keep older config files loadable when fields are added
@@ -21,6 +23,7 @@ struct LauncherConfig {
     jit_opt: String,
     native_mode: bool,
     host_gles: bool,
+    low_mem_mode: bool,
     enable_network: bool,
     enable_webview: bool,
     extra_args: String,
@@ -34,6 +37,7 @@ impl Default for LauncherConfig {
             jit_opt: "0".to_string(),
             native_mode: false,
             host_gles: false,
+            low_mem_mode: false,
             enable_network: true,
             enable_webview: true,
             extra_args: String::new(),
@@ -55,6 +59,7 @@ struct SharedState {
     running: bool,
     status_text: String,
     child: Option<Child>,
+    mem_pss_bytes: Option<u64>,
     cache: CacheStats,
 }
 
@@ -67,6 +72,7 @@ struct LauncherApp {
     has_bwrap: bool,
     has_jdk: bool,
     has_jni_fake: bool,
+    last_mem_poll: Instant,
     toast: Option<String>,
 }
 
@@ -96,6 +102,7 @@ impl LauncherApp {
             running: false,
             status_text: "就緒".to_string(),
             child: None,
+            mem_pss_bytes: None,
             cache: CacheStats::default(),
         }));
 
@@ -108,6 +115,7 @@ impl LauncherApp {
             has_bwrap,
             has_jdk,
             has_jni_fake,
+            last_mem_poll: Instant::now() - Duration::from_secs(10),
             toast: None,
         };
         app.refresh_cache_stats();
@@ -183,6 +191,11 @@ impl LauncherApp {
         // Set explicitly either way so inherited env vars can't override the UI selection.
         cmd.env("SNX_JNI_FAKE", if self.config.native_mode { "1" } else { "0" });
         cmd.env("SNX_GLES_BACKEND", if self.config.host_gles { "host" } else { "vulkan" });
+        if self.config.low_mem_mode {
+            cmd.env("MALLOC_CONF", LOW_MEM_MALLOC_CONF);
+        } else {
+            cmd.env_remove("MALLOC_CONF");
+        }
         if !self.config.enable_webview {
             cmd.env("SNX_DISABLE_WEBVIEW", "1");
         }
@@ -229,6 +242,7 @@ impl LauncherApp {
                     s.running = true;
                     s.status_text = status.to_string();
                     s.child = Some(child);
+                    s.mem_pss_bytes = None;
                 }
                 self.toast = None;
 
@@ -277,6 +291,7 @@ impl LauncherApp {
             }
             s.child = None;
             s.running = false;
+            s.mem_pss_bytes = None;
             s.status_text = "已停止".to_string();
         }
         self.refresh_cache_stats();
@@ -284,14 +299,32 @@ impl LauncherApp {
 
     fn poll_process(&mut self) {
         let mut finished_code = None;
+        let mut active_root_pid = None;
         if let Ok(mut s) = self.state.lock() {
             if let Some(ref mut child) = s.child {
                 if let Ok(Some(status)) = child.try_wait() {
                     finished_code = Some(status.code().unwrap_or(-1));
                     s.child = None;
                     s.running = false;
+                    s.mem_pss_bytes = None;
                     s.status_text = format!("已結束 (exit={})", status.code().unwrap_or(-1));
+                } else {
+                    active_root_pid = Some(child.id());
                 }
+            }
+        }
+        if let Some(root_pid) = active_root_pid {
+            if self.last_mem_poll.elapsed() >= Duration::from_millis(1500) {
+                self.last_mem_poll = Instant::now();
+                let state = Arc::clone(&self.state);
+                thread::spawn(move || {
+                    let pss = find_descendant_pss(root_pid);
+                    if let Ok(mut s) = state.lock() {
+                        if s.running {
+                            s.mem_pss_bytes = pss;
+                        }
+                    }
+                });
             }
         }
         if finished_code.is_some() {
@@ -421,11 +454,12 @@ impl eframe::App for LauncherApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_process();
 
-        let (running, status_text, cache, logs_snapshot) = {
+        let (running, status_text, mem_pss_bytes, cache, logs_snapshot) = {
             let s = self.state.lock().unwrap();
             (
                 s.running,
                 s.status_text.clone(),
+                s.mem_pss_bytes,
                 s.cache.clone(),
                 s.logs.iter().cloned().collect::<Vec<_>>(),
             )
@@ -455,6 +489,18 @@ impl eframe::App for LauncherApp {
                             .color(badge_color)
                             .strong(),
                     );
+                    if running {
+                        if let Some(pss) = mem_pss_bytes {
+                            ui.add_space(10.0);
+                            ui.label(
+                                egui::RichText::new(format!("RAM: {}", format_bytes(pss)))
+                                    .color(egui::Color32::from_rgb(180, 210, 255))
+                                    .monospace()
+                                    .strong(),
+                            )
+                            .on_hover_text("遊戲實際實體記憶體用量（PSS，不重複計算 JIT W^X 雙重映射）");
+                        }
+                    }
                 });
             });
             ui.label(
@@ -512,6 +558,40 @@ impl eframe::App for LauncherApp {
                     });
 
                     ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("快速預設：").strong());
+                        ui.add_enabled_ui(!running, |ui| {
+                            if ui
+                                .small_button("低配／Surface Go 2")
+                                .on_hover_text("全原生（jni_fake）+ 主機 Mesa 直通 + 省記憶體模式 + JIT opt=0")
+                                .clicked()
+                            {
+                                self.config.native_mode = true;
+                                self.config.host_gles = true;
+                                self.config.low_mem_mode = true;
+                                self.config.jit_opt = "0".to_string();
+                                self.save_config();
+                                self.toast = Some(
+                                    "已套用：低配／Surface Go 2（全原生 + 主機 Mesa + 省記憶體）".to_string(),
+                                );
+                            }
+                            if ui
+                                .small_button("標準相容")
+                                .on_hover_text("OpenJDK + GLES over Vulkan（最保守的相容模式）")
+                                .clicked()
+                            {
+                                self.config.native_mode = false;
+                                self.config.host_gles = false;
+                                self.config.low_mem_mode = false;
+                                self.config.jit_opt = "0".to_string();
+                                self.save_config();
+                                self.toast =
+                                    Some("已套用：標準相容（OpenJDK + GLES over Vulkan）".to_string());
+                            }
+                        });
+                    });
+
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("執行模式：").strong());
                         // Locked while running: the mode only applies to the next launch.
@@ -592,7 +672,7 @@ impl eframe::App for LauncherApp {
                     });
 
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.checkbox(&mut self.config.enable_network, "啟用網路連線").changed() {
                             self.save_config();
                             self.sync_scarletnx_network();
@@ -600,6 +680,17 @@ impl eframe::App for LauncherApp {
                         if ui.checkbox(&mut self.config.enable_webview, "啟用 WebKitGTK 公告／漫畫視窗").changed() {
                             self.save_config();
                         }
+                        ui.add_enabled_ui(!running, |ui| {
+                            if ui
+                                .checkbox(&mut self.config.low_mem_mode, "省記憶體模式")
+                                .on_hover_text(
+                                    "啟用 jemalloc 快速回收（MALLOC_CONF=dirty_decay_ms:1000,muzzy_decay_ms:1000,narenas:4），JIT 編譯後自動將空閒頁還給系統",
+                                )
+                                .changed()
+                            {
+                                self.save_config();
+                            }
+                        });
                         if ui.checkbox(&mut self.config.show_logs, "顯示即時日誌").changed() {
                             self.save_config();
                         }
@@ -913,6 +1004,64 @@ fn scan_jit_cache() -> CacheStats {
     st
 }
 
+fn read_proc_pss_bytes(pid: u32) -> Option<u64> {
+    let text = fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("Pss:") {
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb * 1024);
+        }
+    }
+    None
+}
+
+fn find_descendant_pss(root_pid: u32) -> Option<u64> {
+    let entries = fs::read_dir("/proc").ok()?;
+    let mut procs: Vec<(u32, u32, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
+            continue;
+        };
+        let comm = stat[open + 1..close].to_string();
+        let after = stat.get(close + 2..)?;
+        let mut fields = after.split_whitespace();
+        let _state = fields.next()?;
+        let Ok(ppid) = fields.next()?.parse::<u32>() else {
+            continue;
+        };
+        procs.push((pid, ppid, comm));
+    }
+
+    // BFS from root_pid to find all descendant PIDs
+    let mut descendants: Vec<(u32, String)> = Vec::new();
+    let mut queue = VecDeque::new();
+    queue.push_back(root_pid);
+    while let Some(cur) = queue.pop_front() {
+        for (pid, ppid, comm) in &procs {
+            if *ppid == cur {
+                descendants.push((*pid, comm.clone()));
+                queue.push_back(*pid);
+            }
+        }
+    }
+
+    // Prefer the scarletnx-android runtime process; fall back to largest descendant PSS
+    if let Some((pid, _)) = descendants.iter().find(|(_, comm)| comm.starts_with("scarletnx")) {
+        return read_proc_pss_bytes(*pid);
+    }
+    descendants
+        .iter()
+        .filter_map(|(pid, _)| read_proc_pss_bytes(*pid))
+        .max()
+        .or_else(|| read_proc_pss_bytes(root_pid))
+}
+
 fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
@@ -932,8 +1081,8 @@ fn format_bytes(bytes: u64) -> String {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([740.0, 620.0])
-            .with_min_inner_size([600.0, 440.0])
+            .with_inner_size([740.0, 660.0])
+            .with_min_inner_size([600.0, 480.0])
             .with_title("Priconne X86 Launcher"),
         ..Default::default()
     };
