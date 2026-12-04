@@ -20,6 +20,7 @@ struct LauncherConfig {
     xapk_path: String,
     jit_opt: String,
     native_mode: bool,
+    host_gles: bool,
     enable_network: bool,
     enable_webview: bool,
     extra_args: String,
@@ -32,6 +33,7 @@ impl Default for LauncherConfig {
             xapk_path: String::new(),
             jit_opt: "0".to_string(),
             native_mode: false,
+            host_gles: false,
             enable_network: true,
             enable_webview: true,
             extra_args: String::new(),
@@ -178,8 +180,9 @@ impl LauncherApp {
             .arg(&xapk)
             .arg(format!("--jit-opt={}", self.config.jit_opt));
 
-        // Set explicitly either way so an inherited SNX_JNI_FAKE can't override the checkbox.
+        // Set explicitly either way so inherited env vars can't override the UI selection.
         cmd.env("SNX_JNI_FAKE", if self.config.native_mode { "1" } else { "0" });
+        cmd.env("SNX_GLES_BACKEND", if self.config.host_gles { "host" } else { "vulkan" });
         if !self.config.enable_webview {
             cmd.env("SNX_DISABLE_WEBVIEW", "1");
         }
@@ -522,6 +525,28 @@ impl eframe::App for LauncherApp {
                                     "全原生（無 Java／JVM，實驗性）",
                                 )
                                 .on_hover_text("以 Rust 版 jni_fake 取代 OpenJDK，不需要安裝 Java")
+                                .changed();
+                            if changed {
+                                self.save_config();
+                            }
+                        });
+                    });
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("GLES 後端：").strong());
+                        ui.add_enabled_ui(!running, |ui| {
+                            let changed = ui
+                                .radio_value(&mut self.config.host_gles, false, "預設（GLES over Vulkan）")
+                                .changed()
+                                | ui.radio_value(
+                                    &mut self.config.host_gles,
+                                    true,
+                                    "主機 Mesa 直通（實驗性）",
+                                )
+                                .on_hover_text(
+                                    "設定 SNX_GLES_BACKEND=host，略過內建 Vulkan 轉譯層，直接交由主機 Mesa / NVIDIA EGL+GLES 驅動執行，可降低 CPU 開銷",
+                                )
                                 .changed();
                             if changed {
                                 self.save_config();
