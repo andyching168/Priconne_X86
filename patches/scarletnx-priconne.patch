@@ -1,5 +1,18 @@
+diff --git a/cmake/native_code_hash.cmake b/cmake/native_code_hash.cmake
+index 19d0565..456be53 100644
+--- a/cmake/native_code_hash.cmake
++++ b/cmake/native_code_hash.cmake
+@@ -13,7 +13,7 @@ foreach(variable LIST SOURCE BINARY OUT)
+         message(FATAL_ERROR "native_code_hash.cmake: -D${variable}= is missing")
+     endif()
+ endforeach()
+-file(STRINGS "${LIST}" files)
++file(STRINGS "${LIST}" files ENCODING UTF-8)
+ set(lines "")
+ foreach(path IN LISTS files)
+     if(NOT EXISTS "${path}")
 diff --git a/src/android/CMakeLists.txt b/src/android/CMakeLists.txt
-index 8a383c9..8112ddf 100644
+index 8a383c9..0abe22a 100644
 --- a/src/android/CMakeLists.txt
 +++ b/src/android/CMakeLists.txt
 @@ -43,7 +43,7 @@ if(NOT EXISTS "${SNX_JAVA_HOME}/include/jni.h")
@@ -11,6 +24,15 @@ index 8a383c9..8112ddf 100644
                                         res/xml_jni.c res/arsc.c
                                         res/asset_jni.c db/sqlite_jni.c hwui/text.c hwui/image.c hwui/path.c
                                         hwui/render.c "${volk_SOURCE_DIR}/volk.c")
+@@ -86,7 +86,7 @@ add_library(snx_android_bridge STATIC bridge/bridge.c bridge/host.c bridge/linke
+                                       bridge/native.c bridge/hle_posix.c bridge/hle_thread.c bridge/hle_sync.c bridge/bionic_sync.c bridge/hle_signal.c bridge/fault.c bridge/hle_proc.c bridge/hle_dl.c bridge/hle_code.c
+                                       bridge/hle_sles.c bridge/hle_media.c bridge/jni.c
+                                       bridge/hle_android.c bridge/hle_vulkan.c
+-                                      bridge/hle_egl.c bridge/gles_vk.c bridge/hle_gles.c bridge/gles2.c
++                                      bridge/hle_egl.c bridge/hle_host_gles.c bridge/gles_vk.c bridge/hle_gles.c bridge/gles2.c
+                                       bridge/gles2_object.c bridge/gles2_program.c bridge/gles2_draw.c
+                                       bridge/hle_zlib.c bridge/hle_icu.c)
+ # the 32-bit bridge (bridge/arm32.h) takes bionic's ILP32 layouts from the host's POSIX ones: on Windows, which has
 diff --git a/src/android/bridge/gles2.c b/src/android/bridge/gles2.c
 index 0dfc2df..a220252 100644
 --- a/src/android/bridge/gles2.c
@@ -57,6 +79,67 @@ index 6b21250..a3c947b 100644
  static void g_use_program(CPU* c, Gles2Context* gl) { snx_gl_use_program(gl->ctx, (uint32_t)X(0)); }
  static void g_validate_program(CPU* c, Gles2Context* gl) { snx_gl_validate_program(gl->ctx, (uint32_t)X(0)); }
  
+diff --git a/src/android/bridge/hle.c b/src/android/bridge/hle.c
+index 2a4353d..948b8e6 100644
+--- a/src/android/bridge/hle.c
++++ b/src/android/bridge/hle.c
+@@ -3,6 +3,7 @@
+ /* The HLE libraries' symbols (hle.h), found by name through one sorted index of every table */
+ #include "android/bridge/hle.h"
+ #include "android/bridge/gles2.h"
++#include "android/bridge/hle_host_gles.h"
+ #include "android/bridge/hle_vulkan.h"
+ #include "common/utilities/common.h"
+ #include <pthread.h>
+@@ -58,14 +59,24 @@ static int by_name(const void* a, const void* b) {
+     return strcmp((*(const HleSymbol* const*)a)->name, (*(const HleSymbol* const*)b)->name);
+ }
+ 
++static bool is_vk_gles_table(const HleSymbol* t) {
++    return t == hle_egl || t == hle_gles || t == hle_gles2 || t == hle_gles2_object || t == hle_gles2_program ||
++           t == hle_gles2_draw;
++}
++
+ static void index_tables(void) {
+     hle_posix_init();
+-    for (size_t t = 0; t < sizeof tables / sizeof *tables; ++t)
++    bool host_gles = hle_host_gles_enabled();
++    for (size_t t = 0; t < sizeof tables / sizeof *tables; ++t) {
++        if (host_gles && is_vk_gles_table(tables[t])) continue;
+         for (const HleSymbol* s = tables[t]; s->name[0]; ++s) ++h.count;
++    }
+     h.sorted = snx_alloc((h.count ? h.count : 1) * sizeof *h.sorted);
+     size_t n = 0;
+-    for (size_t t = 0; t < sizeof tables / sizeof *tables; ++t)
++    for (size_t t = 0; t < sizeof tables / sizeof *tables; ++t) {
++        if (host_gles && is_vk_gles_table(tables[t])) continue;
+         for (const HleSymbol* s = tables[t]; s->name[0]; ++s) h.sorted[n++] = s;
++    }
+     qsort(h.sorted, h.count, sizeof *h.sorted, by_name);
+     /* the names of both GLES libraries: the pair as one entry */
+     size_t pairs = 0;
+@@ -112,7 +123,9 @@ const HleSymbol* hle_find(const char* name) {
+     HleSymbol key = {name, NULL, NULL};
+     const HleSymbol* k = &key;
+     const HleSymbol** found = bsearch(&k, h.sorted, h.count, sizeof *h.sorted, by_name);
+-    return found ? *found : NULL;
++    if (found) return *found;
++    if (hle_host_gles_enabled()) return hle_host_gles_find(name);
++    return NULL;
+ }
+ 
+ uint64_t hle_symbol(const char* name) {
+@@ -121,6 +134,10 @@ uint64_t hle_symbol(const char* name) {
+     const HleSymbol* s = hle_find(name);
+     if (!s) return hle_vulkan_symbol(name);
+     if (!s->handler) return (uint64_t)(uintptr_t)s->data;
++    if (hle_host_gles_enabled()) {
++        uint64_t hg = hle_host_gles_symbol(name);
++        if (hg) return hg;
++    }
+     uint64_t address = bridge_export(s->name, s->handler, s->data);
+     if (blocks(s->name)) bridge_export_blocks(address);
+     return address;
 diff --git a/src/android/bridge/hle.h b/src/android/bridge/hle.h
 index 0635fcb..79f8818 100644
 --- a/src/android/bridge/hle.h
@@ -235,6 +318,1065 @@ index a0be555..dbb7296 100644
  }
  
  /* ---- ASensorManager: a device without sensors (Off in docs/platforms/android-apps/interfaces.md) ---- */
+diff --git a/src/android/bridge/hle_host_gles.c b/src/android/bridge/hle_host_gles.c
+new file mode 100644
+index 0000000..d817a1d
+--- /dev/null
++++ b/src/android/bridge/hle_host_gles.c
+@@ -0,0 +1,1015 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   Copyright 2026 the ScarletNX contributors */
++/* Host EGL + GLES passthrough backend (SNX_GLES_BACKEND=host).
++   On Linux, guest AArch64 code shares the host virtual address space, so pointers passed to
++   glBufferData / glTexImage2D / glShaderSource / glMapBufferRange etc. can be forwarded
++   directly to the host Mesa / NVIDIA libGLESv2.so.2 via hle_call_wide(). */
++#include "android/bridge/hle_host_gles.h"
++#include "android/bridge/hle_impl.h"
++#include "common/utilities/common.h"
++#include <SDL3/SDL.h>
++#include <pthread.h>
++#include <stdatomic.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#ifdef __linux__
++#include <dlfcn.h>
++#endif
++
++/* ---- Backend selection ---- */
++
++bool hle_host_gles_enabled(void) {
++#ifdef __linux__
++    static int cached = -1;
++    if (cached < 0) {
++        const char* env = getenv("SNX_GLES_BACKEND");
++        cached = (env && strcmp(env, "host") == 0) ? 1 : 0;
++    }
++    return cached != 0;
++#else
++    return false;
++#endif
++}
++
++static const HleWindowHost* g_window_host;
++static _Atomic uint64_t g_presents;
++
++static struct {
++    pthread_mutex_t lock;
++    char path[1024];
++    long frames[64];
++    unsigned frame_count;
++} g_shot = {.lock = PTHREAD_MUTEX_INITIALIZER};
++
++void hle_host_gles_set_host(const HleWindowHost* host) {
++    g_window_host = host;
++}
++
++void hle_host_gles_set_shot(const char* path, const char* frames) {
++    if (!path || !path[0]) return;
++    snprintf(g_shot.path, sizeof g_shot.path, "%s", path);
++    if (!frames || !frames[0]) frames = "60";
++    g_shot.frame_count = 0;
++    for (char* end; *frames && g_shot.frame_count < 64; frames = *end ? end + 1 : end) {
++        long f = strtol(frames, &end, 10);
++        if (end == frames) break;
++        g_shot.frames[g_shot.frame_count++] = f;
++    }
++}
++
++uint64_t hle_host_gles_presents(void) {
++    return atomic_load_explicit(&g_presents, memory_order_relaxed);
++}
++
++#ifndef __linux__
++uint64_t hle_host_gles_symbol(const char* name) {
++    (void)name;
++    return 0;
++}
++const HleSymbol* hle_host_gles_find(const char* name) {
++    (void)name;
++    return NULL;
++}
++#else
++
++/* ---- Khronos EGL / GLES constants & types (header-free) ---- */
++
++typedef int32_t HEGLint;
++typedef uint32_t HEGLBoolean;
++typedef uint32_t HEGLenum;
++typedef void* HEGLDisplay;
++typedef void* HEGLConfig;
++typedef void* HEGLContext;
++typedef void* HEGLSurface;
++typedef uintptr_t HEGLNativeWindowType;
++typedef void* HEGLNativeDisplayType;
++typedef intptr_t HEGLAttrib;
++
++enum {
++    HEGL_FALSE = 0,
++    HEGL_TRUE = 1,
++    HEGL_DONT_CARE = -1,
++    HEGL_SUCCESS = 0x3000,
++    HEGL_NOT_INITIALIZED = 0x3001,
++    HEGL_BAD_ALLOC = 0x3003,
++    HEGL_BAD_ATTRIBUTE = 0x3004,
++    HEGL_BAD_CONFIG = 0x3005,
++    HEGL_BAD_CONTEXT = 0x3006,
++    HEGL_BAD_DISPLAY = 0x3008,
++    HEGL_BAD_MATCH = 0x3009,
++    HEGL_BAD_NATIVE_WINDOW = 0x300b,
++    HEGL_BAD_PARAMETER = 0x300c,
++    HEGL_BAD_SURFACE = 0x300d,
++    HEGL_NATIVE_VISUAL_ID = 0x302e,
++    HEGL_SURFACE_TYPE = 0x3033,
++    HEGL_NONE = 0x3038,
++    HEGL_RENDERABLE_TYPE = 0x3040,
++    HEGL_VENDOR = 0x3053,
++    HEGL_VERSION = 0x3054,
++    HEGL_EXTENSIONS = 0x3055,
++    HEGL_HEIGHT = 0x3056,
++    HEGL_WIDTH = 0x3057,
++    HEGL_DRAW = 0x3059,
++    HEGL_READ = 0x305a,
++    HEGL_CLIENT_APIS = 0x308d,
++    HEGL_CONTEXT_CLIENT_VERSION = 0x3098,
++    HEGL_OPENGL_ES_API = 0x30a0,
++    HEGL_CONTEXT_MINOR_VERSION = 0x30fb,
++    HEGL_PBUFFER_BIT = 0x0001,
++    HEGL_WINDOW_BIT = 0x0004,
++    HEGL_RECORDABLE_ANDROID = 0x3142,
++    HEGL_FRAMEBUFFER_TARGET_ANDROID = 0x3147,
++    HEGL_PROTECTED_CONTENT_EXT = 0x32c0,
++    HEGL_TIMESTAMPS_ANDROID = 0x3430,
++    HEGL_PLATFORM_X11_KHR = 0x31d5,
++    HEGL_PLATFORM_WAYLAND_KHR = 0x31d8,
++    HEGL_PLATFORM_SURFACELESS_MESA = 0x31dd,
++
++    HGL_PACK_ALIGNMENT = 0x0d05,
++    HGL_RGBA = 0x1908,
++    HGL_UNSIGNED_BYTE = 0x1401,
++    HGL_VENDOR = 0x1f00,
++    HGL_RENDERER = 0x1f01,
++    HGL_VERSION = 0x1f02,
++    HGL_EXTENSIONS = 0x1f03,
++    HGL_SHADING_LANGUAGE_VERSION = 0x8b8c,
++};
++
++/* ---- Dynamic host EGL / GLES / wayland-egl loader ---- */
++
++typedef struct {
++    pthread_mutex_t lock;
++    bool loaded;
++    bool ok;
++    bool headless;
++    bool is_wayland;
++    bool is_x11;
++    bool said_gl_info;
++    bool debug;
++
++    void* lib_egl;
++    void* lib_gles;
++    void* lib_wl_egl;
++
++    HEGLDisplay display;
++    SDL_Window* sdl_win;
++
++    /* Host EGL entry points */
++    HEGLDisplay (*eglGetDisplay)(HEGLNativeDisplayType);
++    HEGLDisplay (*eglGetPlatformDisplay)(HEGLenum, void*, const HEGLAttrib*);
++    HEGLDisplay (*eglGetPlatformDisplayEXT)(HEGLenum, void*, const HEGLint*);
++    HEGLBoolean (*eglInitialize)(HEGLDisplay, HEGLint*, HEGLint*);
++    HEGLBoolean (*eglTerminate)(HEGLDisplay);
++    const char* (*eglQueryString)(HEGLDisplay, HEGLint);
++    void* (*eglGetProcAddress)(const char*);
++    HEGLint (*eglGetError)(void);
++    HEGLBoolean (*eglBindAPI)(HEGLenum);
++    HEGLenum (*eglQueryAPI)(void);
++    HEGLBoolean (*eglChooseConfig)(HEGLDisplay, const HEGLint*, HEGLConfig*, HEGLint, HEGLint*);
++    HEGLBoolean (*eglGetConfigs)(HEGLDisplay, HEGLConfig*, HEGLint, HEGLint*);
++    HEGLBoolean (*eglGetConfigAttrib)(HEGLDisplay, HEGLConfig, HEGLint, HEGLint*);
++    HEGLContext (*eglCreateContext)(HEGLDisplay, HEGLConfig, HEGLContext, const HEGLint*);
++    HEGLBoolean (*eglDestroyContext)(HEGLDisplay, HEGLContext);
++    HEGLBoolean (*eglQueryContext)(HEGLDisplay, HEGLContext, HEGLint, HEGLint*);
++    HEGLSurface (*eglCreateWindowSurface)(HEGLDisplay, HEGLConfig, HEGLNativeWindowType, const HEGLint*);
++    HEGLSurface (*eglCreatePbufferSurface)(HEGLDisplay, HEGLConfig, const HEGLint*);
++    HEGLBoolean (*eglDestroySurface)(HEGLDisplay, HEGLSurface);
++    HEGLBoolean (*eglQuerySurface)(HEGLDisplay, HEGLSurface, HEGLint, HEGLint*);
++    HEGLBoolean (*eglSurfaceAttrib)(HEGLDisplay, HEGLSurface, HEGLint, HEGLint);
++    HEGLBoolean (*eglMakeCurrent)(HEGLDisplay, HEGLSurface, HEGLSurface, HEGLContext);
++    HEGLContext (*eglGetCurrentContext)(void);
++    HEGLDisplay (*eglGetCurrentDisplay)(void);
++    HEGLBoolean (*eglSwapBuffers)(HEGLDisplay, HEGLSurface);
++    HEGLBoolean (*eglSwapInterval)(HEGLDisplay, HEGLint);
++    HEGLBoolean (*eglWaitGL)(void);
++    HEGLBoolean (*eglWaitClient)(void);
++    HEGLBoolean (*eglWaitNative)(HEGLint);
++    HEGLBoolean (*eglReleaseThread)(void);
++
++    /* Host GLES entry points needed internally (screenshots, logging) */
++    const unsigned char* (*glGetString)(uint32_t);
++    void (*glGetIntegerv)(uint32_t, int32_t*);
++    void (*glPixelStorei)(uint32_t, int32_t);
++    void (*glReadPixels)(int32_t, int32_t, int32_t, int32_t, uint32_t, uint32_t, void*);
++    void (*glFinish)(void);
++
++    /* Optional libwayland-egl entry points */
++    void* (*wl_egl_window_create)(void* wl_surface, int width, int height);
++    void (*wl_egl_window_destroy)(void* egl_window);
++    void (*wl_egl_window_resize)(void* egl_window, int width, int height, int dx, int dy);
++} HostGles;
++
++static HostGles hg = {.lock = PTHREAD_MUTEX_INITIALIZER};
++
++/* Wrapped EGLSurface so we can own wl_egl_window and track window vs pbuffer dimensions */
++typedef struct HostSurface {
++    HEGLSurface egl;
++    void* wl_egl_win;
++    bool is_window;
++    bool is_headless_window;
++    int width;
++    int height;
++} HostSurface;
++
++static _Thread_local HostSurface* t_draw_surface;
++static _Thread_local HostSurface* t_read_surface;
++
++static void* load_sym(void* lib, const char* name) {
++    if (!lib) return NULL;
++    return dlsym(lib, name);
++}
++
++static bool host_load(void) {
++    pthread_mutex_lock(&hg.lock);
++    if (hg.loaded) {
++        bool ok = hg.ok;
++        pthread_mutex_unlock(&hg.lock);
++        return ok;
++    }
++    hg.loaded = true;
++    const char* dbg = getenv("SNX_HOST_GLES_DEBUG");
++    hg.debug = (dbg && dbg[0] && dbg[0] != '0');
++
++    hg.lib_egl = dlopen("libEGL.so.1", RTLD_LAZY | RTLD_LOCAL);
++    if (!hg.lib_egl) hg.lib_egl = dlopen("libEGL.so", RTLD_LAZY | RTLD_LOCAL);
++    hg.lib_gles = dlopen("libGLESv2.so.2", RTLD_LAZY | RTLD_LOCAL);
++    if (!hg.lib_gles) hg.lib_gles = dlopen("libGLESv2.so", RTLD_LAZY | RTLD_LOCAL);
++    if (!hg.lib_egl || !hg.lib_gles) {
++        fprintf(stderr, "scarletnx-android: host-gles: failed to dlopen libEGL/libGLESv2: %s\n", dlerror());
++        pthread_mutex_unlock(&hg.lock);
++        return false;
++    }
++
++#define LOAD_EGL(name) *(void**)&hg.name = load_sym(hg.lib_egl, #name)
++    LOAD_EGL(eglGetDisplay);
++    LOAD_EGL(eglGetPlatformDisplay);
++    LOAD_EGL(eglInitialize);
++    LOAD_EGL(eglTerminate);
++    LOAD_EGL(eglQueryString);
++    LOAD_EGL(eglGetProcAddress);
++    LOAD_EGL(eglGetError);
++    LOAD_EGL(eglBindAPI);
++    LOAD_EGL(eglQueryAPI);
++    LOAD_EGL(eglChooseConfig);
++    LOAD_EGL(eglGetConfigs);
++    LOAD_EGL(eglGetConfigAttrib);
++    LOAD_EGL(eglCreateContext);
++    LOAD_EGL(eglDestroyContext);
++    LOAD_EGL(eglQueryContext);
++    LOAD_EGL(eglCreateWindowSurface);
++    LOAD_EGL(eglCreatePbufferSurface);
++    LOAD_EGL(eglDestroySurface);
++    LOAD_EGL(eglQuerySurface);
++    LOAD_EGL(eglSurfaceAttrib);
++    LOAD_EGL(eglMakeCurrent);
++    LOAD_EGL(eglGetCurrentContext);
++    LOAD_EGL(eglGetCurrentDisplay);
++    LOAD_EGL(eglSwapBuffers);
++    LOAD_EGL(eglSwapInterval);
++    LOAD_EGL(eglWaitGL);
++    LOAD_EGL(eglWaitClient);
++    LOAD_EGL(eglWaitNative);
++    LOAD_EGL(eglReleaseThread);
++#undef LOAD_EGL
++
++    if (hg.eglGetProcAddress) {
++        *(void**)&hg.eglGetPlatformDisplayEXT = hg.eglGetProcAddress("eglGetPlatformDisplayEXT");
++    }
++
++#define LOAD_GL(name) *(void**)&hg.name = load_sym(hg.lib_gles, #name)
++    LOAD_GL(glGetString);
++    LOAD_GL(glGetIntegerv);
++    LOAD_GL(glPixelStorei);
++    LOAD_GL(glReadPixels);
++    LOAD_GL(glFinish);
++#undef LOAD_GL
++
++    hg.ok = hg.eglGetDisplay && hg.eglInitialize && hg.eglChooseConfig && hg.eglCreateContext &&
++            hg.eglMakeCurrent && hg.eglSwapBuffers && hg.eglGetProcAddress;
++    if (!hg.ok) {
++        fprintf(stderr, "scarletnx-android: host-gles: missing core EGL symbols in libEGL.so.1\n");
++    }
++    pthread_mutex_unlock(&hg.lock);
++    return hg.ok;
++}
++
++static void host_load_wayland_egl(void) {
++    if (hg.lib_wl_egl) return;
++    hg.lib_wl_egl = dlopen("libwayland-egl.so.1", RTLD_LAZY | RTLD_LOCAL);
++    if (!hg.lib_wl_egl) hg.lib_wl_egl = dlopen("libwayland-egl.so", RTLD_LAZY | RTLD_LOCAL);
++    if (!hg.lib_wl_egl) {
++        fprintf(stderr, "scarletnx-android: host-gles: failed to dlopen libwayland-egl.so.1: %s\n", dlerror());
++        return;
++    }
++    *(void**)&hg.wl_egl_window_create = load_sym(hg.lib_wl_egl, "wl_egl_window_create");
++    *(void**)&hg.wl_egl_window_destroy = load_sym(hg.lib_wl_egl, "wl_egl_window_destroy");
++    *(void**)&hg.wl_egl_window_resize = load_sym(hg.lib_wl_egl, "wl_egl_window_resize");
++}
++
++static HEGLDisplay host_open_display(void) {
++    if (!host_load()) return NULL;
++    pthread_mutex_lock(&hg.lock);
++    if (hg.display) {
++        HEGLDisplay d = hg.display;
++        pthread_mutex_unlock(&hg.lock);
++        return d;
++    }
++
++    SDL_Window* win = g_window_host && g_window_host->window ? (SDL_Window*)g_window_host->window() : NULL;
++    hg.sdl_win = win;
++    HEGLDisplay dpy = NULL;
++
++    if (win) {
++        const char* driver = SDL_GetCurrentVideoDriver();
++        SDL_PropertiesID props = SDL_GetWindowProperties(win);
++        if (driver && strcmp(driver, "wayland") == 0) {
++            void* wl_dpy = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL);
++            if (wl_dpy) {
++                hg.is_wayland = true;
++                host_load_wayland_egl();
++                if (hg.eglGetPlatformDisplay) {
++                    dpy = hg.eglGetPlatformDisplay(HEGL_PLATFORM_WAYLAND_KHR, wl_dpy, NULL);
++                } else if (hg.eglGetPlatformDisplayEXT) {
++                    dpy = hg.eglGetPlatformDisplayEXT(HEGL_PLATFORM_WAYLAND_KHR, wl_dpy, NULL);
++                } else {
++                    dpy = hg.eglGetDisplay(wl_dpy);
++                }
++                fprintf(stderr, "scarletnx-android: host-gles: opened Wayland EGL display %p\n", dpy);
++            }
++        } else if (driver && strcmp(driver, "x11") == 0) {
++            void* x11_dpy = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
++            if (x11_dpy) {
++                hg.is_x11 = true;
++                if (hg.eglGetPlatformDisplay) {
++                    dpy = hg.eglGetPlatformDisplay(HEGL_PLATFORM_X11_KHR, x11_dpy, NULL);
++                } else if (hg.eglGetPlatformDisplayEXT) {
++                    dpy = hg.eglGetPlatformDisplayEXT(HEGL_PLATFORM_X11_KHR, x11_dpy, NULL);
++                } else {
++                    dpy = hg.eglGetDisplay(x11_dpy);
++                }
++                fprintf(stderr, "scarletnx-android: host-gles: opened X11 EGL display %p\n", dpy);
++            }
++        }
++        if (!dpy) {
++            fprintf(stderr, "scarletnx-android: host-gles: unknown SDL video driver '%s', falling back to default EGL display\n",
++                    driver ? driver : "(null)");
++            dpy = hg.eglGetDisplay(NULL);
++        }
++    } else {
++        hg.headless = true;
++        if (hg.eglGetPlatformDisplay) {
++            dpy = hg.eglGetPlatformDisplay(HEGL_PLATFORM_SURFACELESS_MESA, NULL, NULL);
++        } else if (hg.eglGetPlatformDisplayEXT) {
++            dpy = hg.eglGetPlatformDisplayEXT(HEGL_PLATFORM_SURFACELESS_MESA, NULL, NULL);
++        }
++        if (!dpy) dpy = hg.eglGetDisplay(NULL);
++        fprintf(stderr, "scarletnx-android: host-gles: opened headless EGL display %p\n", dpy);
++    }
++
++    hg.display = dpy;
++    pthread_mutex_unlock(&hg.lock);
++    return dpy;
++}
++
++/* ---- Screenshot helper (--shot / --shot-frame) ---- */
++
++static bool shot_want_frame(long frame) {
++    if (!g_shot.path[0]) return false;
++    for (unsigned i = 0; i < g_shot.frame_count; ++i) {
++        if (g_shot.frames[i] == frame) return true;
++    }
++    return false;
++}
++
++static void shot_capture(long frame, int width, int height) {
++    if (width <= 0 || height <= 0 || !hg.glReadPixels) return;
++    size_t rgba_size = (size_t)width * (size_t)height * 4;
++    unsigned char* rgba = malloc(rgba_size);
++    if (!rgba) return;
++
++    int32_t prev_align = 4;
++    if (hg.glGetIntegerv) hg.glGetIntegerv(HGL_PACK_ALIGNMENT, &prev_align);
++    if (hg.glPixelStorei) hg.glPixelStorei(HGL_PACK_ALIGNMENT, 1);
++    hg.glReadPixels(0, 0, width, height, HGL_RGBA, HGL_UNSIGNED_BYTE, rgba);
++    if (hg.glPixelStorei) hg.glPixelStorei(HGL_PACK_ALIGNMENT, prev_align);
++
++    char filename[1200];
++    snprintf(filename, sizeof filename, g_shot.path, frame);
++    FILE* f = fopen(filename, "wb");
++    if (f) {
++        fprintf(f, "P6\n%d %d\n255\n", width, height);
++        unsigned char* row = malloc((size_t)width * 3);
++        if (row) {
++            for (int y = height - 1; y >= 0; --y) {
++                const unsigned char* src = rgba + (size_t)y * (size_t)width * 4;
++                for (int x = 0; x < width; ++x) {
++                    row[x * 3 + 0] = src[x * 4 + 0];
++                    row[x * 3 + 1] = src[x * 4 + 1];
++                    row[x * 3 + 2] = src[x * 4 + 2];
++                }
++                fwrite(row, 1, (size_t)width * 3, f);
++            }
++            free(row);
++        }
++        fclose(f);
++        fprintf(stderr, "scarletnx-android: host-gles: saved screenshot %s (%dx%d)\n", filename, width, height);
++    }
++    free(rgba);
++}
++
++/* ---- EGL attribute filtering ---- */
++
++static size_t filter_config_attribs(const HEGLint* in, HEGLint* out, size_t max_out) {
++    size_t n = 0;
++    if (in) {
++        for (size_t i = 0; in[i] != HEGL_NONE && n + 3 < max_out; i += 2) {
++            HEGLint k = in[i];
++            HEGLint v = in[i + 1];
++            /* Strip Android-specific or platform-specific attributes that Mesa rejects or mismatches */
++            if (k == HEGL_RECORDABLE_ANDROID || k == HEGL_FRAMEBUFFER_TARGET_ANDROID ||
++                k == HEGL_NATIVE_VISUAL_ID) {
++                continue;
++            }
++            if (k == HEGL_SURFACE_TYPE && hg.headless) {
++                v = (v & ~HEGL_WINDOW_BIT) | HEGL_PBUFFER_BIT;
++            }
++            out[n++] = k;
++            out[n++] = v;
++        }
++    }
++    out[n++] = HEGL_NONE;
++    return n;
++}
++
++static size_t filter_context_attribs(const HEGLint* in, HEGLint* out, size_t max_out) {
++    size_t n = 0;
++    if (in) {
++        for (size_t i = 0; in[i] != HEGL_NONE && n + 3 < max_out; i += 2) {
++            HEGLint k = in[i];
++            HEGLint v = in[i + 1];
++            if (k == HEGL_PROTECTED_CONTENT_EXT) continue;
++            out[n++] = k;
++            out[n++] = v;
++        }
++    }
++    out[n++] = HEGL_NONE;
++    return n;
++}
++
++/* ---- EGL HLE handlers ---- */
++
++static void h_eglGetDisplay(CPU* c, void* data) {
++    (void)data;
++    X(0) = (uint64_t)(uintptr_t)host_open_display();
++}
++
++static void h_eglInitialize(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = HEGL_FALSE; return; }
++    HEGLDisplay dpy = (HEGLDisplay)(uintptr_t)X(0);
++    HEGLint major = 0, minor = 0;
++    HEGLBoolean ok = hg.eglInitialize(dpy, &major, &minor);
++    if (ok) {
++        if (hg.eglBindAPI) hg.eglBindAPI(HEGL_OPENGL_ES_API);
++        if (X(1)) memcpy(PTR(1), &major, 4);
++        if (X(2)) memcpy(PTR(2), &minor, 4);
++        if (hg.debug) {
++            fprintf(stderr, "scarletnx-android: host-gles: eglInitialize -> %d.%d\n", major, minor);
++        }
++    }
++    X(0) = ok;
++}
++
++static void h_eglTerminate(CPU* c, void* data) {
++    (void)data;
++    /* Keep the host display alive across soft guest terminate calls if needed, or forward directly */
++    if (!host_load()) { X(0) = HEGL_FALSE; return; }
++    X(0) = hg.eglTerminate((HEGLDisplay)(uintptr_t)X(0));
++}
++
++static void h_eglQueryString(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = 0; return; }
++    const char* s = hg.eglQueryString((HEGLDisplay)(uintptr_t)X(0), (HEGLint)X(1));
++    X(0) = (uint64_t)(uintptr_t)s;
++}
++
++static void h_eglGetError(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = HEGL_NOT_INITIALIZED; return; }
++    X(0) = (uint64_t)(uint32_t)hg.eglGetError();
++}
++
++static void h_eglBindAPI(CPU* c, void* data) {
++    (void)data;
++    if (!host_load() || !hg.eglBindAPI) { X(0) = HEGL_TRUE; return; }
++    X(0) = hg.eglBindAPI((HEGLenum)X(0));
++}
++
++static void h_eglQueryAPI(CPU* c, void* data) {
++    (void)data;
++    if (!host_load() || !hg.eglQueryAPI) { X(0) = HEGL_OPENGL_ES_API; return; }
++    X(0) = hg.eglQueryAPI();
++}
++
++static void h_eglChooseConfig(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = HEGL_FALSE; return; }
++    HEGLint filtered[128];
++    filter_config_attribs((const HEGLint*)PTR(1), filtered, sizeof filtered / sizeof *filtered);
++    HEGLBoolean ok = hg.eglChooseConfig((HEGLDisplay)(uintptr_t)X(0), filtered, (HEGLConfig*)PTR(2),
++                                        (HEGLint)X(3), (HEGLint*)PTR(4));
++    if (hg.debug) {
++        HEGLint count = X(4) ? *(HEGLint*)PTR(4) : -1;
++        fprintf(stderr, "scarletnx-android: host-gles: eglChooseConfig -> ok=%u count=%d\n", ok, count);
++    }
++    X(0) = ok;
++}
++
++static void h_eglGetConfigs(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = HEGL_FALSE; return; }
++    X(0) = hg.eglGetConfigs((HEGLDisplay)(uintptr_t)X(0), (HEGLConfig*)PTR(1), (HEGLint)X(2), (HEGLint*)PTR(3));
++}
++
++static void h_eglGetConfigAttrib(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = HEGL_FALSE; return; }
++    HEGLint attr = (HEGLint)X(2);
++    if (attr == HEGL_RECORDABLE_ANDROID) {
++        HEGLint v = HEGL_TRUE;
++        if (X(3)) memcpy(PTR(3), &v, 4);
++        X(0) = HEGL_TRUE;
++        return;
++    }
++    HEGLint val = 0;
++    HEGLBoolean ok = hg.eglGetConfigAttrib((HEGLDisplay)(uintptr_t)X(0), (HEGLConfig)(uintptr_t)X(1), attr, &val);
++    if (ok) {
++        if (attr == HEGL_NATIVE_VISUAL_ID && val == 0) {
++            /* Wayland configs report 0; Android expects HAL_PIXEL_FORMAT_RGBA_8888 (1) */
++            val = 1;
++        }
++        if (X(3)) memcpy(PTR(3), &val, 4);
++    }
++    X(0) = ok;
++}
++
++static void h_eglCreateContext(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = 0; return; }
++    if (hg.eglBindAPI) hg.eglBindAPI(HEGL_OPENGL_ES_API);
++    HEGLint filtered[64];
++    filter_context_attribs((const HEGLint*)PTR(3), filtered, sizeof filtered / sizeof *filtered);
++    HEGLContext ctx = hg.eglCreateContext((HEGLDisplay)(uintptr_t)X(0), (HEGLConfig)(uintptr_t)X(1),
++                                          (HEGLContext)(uintptr_t)X(2), filtered);
++    if (hg.debug || !ctx) {
++        fprintf(stderr, "scarletnx-android: host-gles: eglCreateContext(cfg=%p, share=%p) -> %p (err=0x%x)\n",
++                PTR(1), PTR(2), ctx, ctx ? HEGL_SUCCESS : hg.eglGetError());
++    }
++    X(0) = (uint64_t)(uintptr_t)ctx;
++}
++
++static void h_eglDestroyContext(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = HEGL_FALSE; return; }
++    X(0) = hg.eglDestroyContext((HEGLDisplay)(uintptr_t)X(0), (HEGLContext)(uintptr_t)X(1));
++}
++
++static void h_eglQueryContext(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = HEGL_FALSE; return; }
++    X(0) = hg.eglQueryContext((HEGLDisplay)(uintptr_t)X(0), (HEGLContext)(uintptr_t)X(1), (HEGLint)X(2),
++                              (HEGLint*)PTR(3));
++}
++
++static void h_eglCreateWindowSurface(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = 0; return; }
++    HEGLDisplay dpy = (HEGLDisplay)(uintptr_t)X(0);
++    HEGLConfig cfg = (HEGLConfig)(uintptr_t)X(1);
++
++    int w = 0, h = 0;
++    hle_android_window(&w, &h);
++    if (w <= 0) w = 1280;
++    if (h <= 0) h = 720;
++
++    HostSurface* surf = calloc(1, sizeof *surf);
++    if (!surf) { X(0) = 0; return; }
++
++    if (hg.headless || !hg.sdl_win) {
++        HEGLint pb_attribs[] = {HEGL_WIDTH, w, HEGL_HEIGHT, h, HEGL_NONE};
++        surf->egl = hg.eglCreatePbufferSurface(dpy, cfg, pb_attribs);
++        surf->is_window = true;
++        surf->is_headless_window = true;
++        surf->width = w;
++        surf->height = h;
++    } else {
++        /* Yield the SDL window from hwui/render.c so Vulkan stops presenting to it */
++        if (g_window_host && g_window_host->yield) g_window_host->yield();
++
++        int win_w = 0, win_h = 0;
++        SDL_GetWindowSizeInPixels(hg.sdl_win, &win_w, &win_h);
++        if (win_w > 0 && win_h > 0) {
++            w = win_w;
++            h = win_h;
++        }
++        SDL_PropertiesID props = SDL_GetWindowProperties(hg.sdl_win);
++        if (hg.is_wayland) {
++            void* wl_surf = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
++            if (wl_surf && hg.wl_egl_window_create) {
++                surf->wl_egl_win = hg.wl_egl_window_create(wl_surf, w, h);
++                if (surf->wl_egl_win) {
++                    surf->egl = hg.eglCreateWindowSurface(dpy, cfg, (HEGLNativeWindowType)(uintptr_t)surf->wl_egl_win, NULL);
++                }
++            }
++        } else if (hg.is_x11) {
++            unsigned long x11_win = (unsigned long)SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
++            if (x11_win) {
++                surf->egl = hg.eglCreateWindowSurface(dpy, cfg, (HEGLNativeWindowType)x11_win, NULL);
++            }
++        }
++        surf->is_window = true;
++        surf->width = w;
++        surf->height = h;
++    }
++
++    if (!surf->egl) {
++        fprintf(stderr, "scarletnx-android: host-gles: eglCreateWindowSurface failed (%dx%d, err=0x%x)\n",
++                w, h, hg.eglGetError());
++        if (surf->wl_egl_win && hg.wl_egl_window_destroy) hg.wl_egl_window_destroy(surf->wl_egl_win);
++        free(surf);
++        X(0) = 0;
++        return;
++    }
++
++    fprintf(stderr, "scarletnx-android: host-gles: created %s window surface %p (%dx%d)\n",
++            surf->is_headless_window ? "headless-pbuffer" : (hg.is_wayland ? "Wayland" : "X11"),
++            (void*)surf, w, h);
++    X(0) = (uint64_t)(uintptr_t)surf;
++}
++
++static void h_eglCreatePbufferSurface(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = 0; return; }
++    HEGLDisplay dpy = (HEGLDisplay)(uintptr_t)X(0);
++    HEGLConfig cfg = (HEGLConfig)(uintptr_t)X(1);
++    const HEGLint* attribs = (const HEGLint*)PTR(2);
++    HEGLSurface egl_surf = hg.eglCreatePbufferSurface(dpy, cfg, attribs);
++    if (!egl_surf) {
++        if (hg.debug) {
++            fprintf(stderr, "scarletnx-android: host-gles: eglCreatePbufferSurface failed (err=0x%x)\n", hg.eglGetError());
++        }
++        X(0) = 0;
++        return;
++    }
++    HostSurface* surf = calloc(1, sizeof *surf);
++    if (!surf) {
++        hg.eglDestroySurface(dpy, egl_surf);
++        X(0) = 0;
++        return;
++    }
++    surf->egl = egl_surf;
++    if (hg.eglQuerySurface) {
++        hg.eglQuerySurface(dpy, egl_surf, HEGL_WIDTH, &surf->width);
++        hg.eglQuerySurface(dpy, egl_surf, HEGL_HEIGHT, &surf->height);
++    }
++    X(0) = (uint64_t)(uintptr_t)surf;
++}
++
++static void h_eglDestroySurface(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = HEGL_FALSE; return; }
++    HostSurface* surf = (HostSurface*)PTR(1);
++    if (!surf) { X(0) = HEGL_FALSE; return; }
++    HEGLBoolean ok = hg.eglDestroySurface((HEGLDisplay)(uintptr_t)X(0), surf->egl);
++    if (surf->wl_egl_win && hg.wl_egl_window_destroy) hg.wl_egl_window_destroy(surf->wl_egl_win);
++    if (t_draw_surface == surf) t_draw_surface = NULL;
++    if (t_read_surface == surf) t_read_surface = NULL;
++    free(surf);
++    X(0) = ok;
++}
++
++static void h_eglQuerySurface(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = HEGL_FALSE; return; }
++    HostSurface* surf = (HostSurface*)PTR(1);
++    if (!surf) { X(0) = HEGL_FALSE; return; }
++    X(0) = hg.eglQuerySurface((HEGLDisplay)(uintptr_t)X(0), surf->egl, (HEGLint)X(2), (HEGLint*)PTR(3));
++}
++
++static void h_eglSurfaceAttrib(CPU* c, void* data) {
++    (void)data;
++    if (!host_load() || !hg.eglSurfaceAttrib) { X(0) = HEGL_TRUE; return; }
++    HostSurface* surf = (HostSurface*)PTR(1);
++    if (!surf) { X(0) = HEGL_FALSE; return; }
++    HEGLint attr = (HEGLint)X(2);
++    if (attr == HEGL_TIMESTAMPS_ANDROID) {
++        X(0) = HEGL_TRUE;
++        return;
++    }
++    X(0) = hg.eglSurfaceAttrib((HEGLDisplay)(uintptr_t)X(0), surf->egl, attr, (HEGLint)X(3));
++}
++
++static void h_eglMakeCurrent(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = HEGL_FALSE; return; }
++    HEGLDisplay dpy = (HEGLDisplay)(uintptr_t)X(0);
++    HostSurface* draw = (HostSurface*)PTR(1);
++    HostSurface* read = (HostSurface*)PTR(2);
++    HEGLContext ctx = (HEGLContext)(uintptr_t)X(3);
++    HEGLBoolean ok = hg.eglMakeCurrent(dpy, draw ? draw->egl : NULL, read ? read->egl : NULL, ctx);
++    if (ok) {
++        t_draw_surface = draw;
++        t_read_surface = read;
++        if (ctx && !hg.said_gl_info && hg.glGetString) {
++            hg.said_gl_info = true;
++            const char* vendor = (const char*)hg.glGetString(HGL_VENDOR);
++            const char* renderer = (const char*)hg.glGetString(HGL_RENDERER);
++            const char* version = (const char*)hg.glGetString(HGL_VERSION);
++            fprintf(stderr, "scarletnx-android: host-gles: active GL: %s | %s | %s\n",
++                    vendor ? vendor : "?", renderer ? renderer : "?", version ? version : "?");
++        }
++    } else if (hg.debug) {
++        fprintf(stderr, "scarletnx-android: host-gles: eglMakeCurrent(draw=%p, read=%p, ctx=%p) failed (err=0x%x)\n",
++                (void*)draw, (void*)read, ctx, hg.eglGetError());
++    }
++    X(0) = ok;
++}
++
++static void h_eglGetCurrentContext(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = 0; return; }
++    X(0) = (uint64_t)(uintptr_t)hg.eglGetCurrentContext();
++}
++
++static void h_eglGetCurrentDisplay(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = 0; return; }
++    X(0) = (uint64_t)(uintptr_t)hg.eglGetCurrentDisplay();
++}
++
++static void h_eglGetCurrentSurface(CPU* c, void* data) {
++    (void)data;
++    HostSurface* s = ((HEGLint)X(0) == HEGL_READ) ? t_read_surface : t_draw_surface;
++    X(0) = (uint64_t)(uintptr_t)s;
++}
++
++static void h_eglSwapBuffers(CPU* c, void* data) {
++    (void)data;
++    if (!host_load()) { X(0) = HEGL_FALSE; return; }
++    HEGLDisplay dpy = (HEGLDisplay)(uintptr_t)X(0);
++    HostSurface* surf = (HostSurface*)PTR(1);
++    if (!surf) { X(0) = HEGL_FALSE; return; }
++
++    uint64_t frame = atomic_fetch_add_explicit(&g_presents, 1, memory_order_relaxed) + 1;
++    if (shot_want_frame((long)frame)) {
++        shot_capture((long)frame, surf->width, surf->height);
++    }
++
++    HEGLBoolean ok;
++    if (surf->is_headless_window) {
++        if (hg.glFinish) hg.glFinish();
++        ok = HEGL_TRUE;
++    } else {
++        ok = hg.eglSwapBuffers(dpy, surf->egl);
++        /* Keep Wayland wl_egl_window in sync with SDL window resizes */
++        if (ok && surf->wl_egl_win && hg.wl_egl_window_resize && hg.sdl_win) {
++            int cur_w = 0, cur_h = 0;
++            SDL_GetWindowSizeInPixels(hg.sdl_win, &cur_w, &cur_h);
++            if (cur_w > 0 && cur_h > 0 && (cur_w != surf->width || cur_h != surf->height)) {
++                hg.wl_egl_window_resize(surf->wl_egl_win, cur_w, cur_h, 0, 0);
++                surf->width = cur_w;
++                surf->height = cur_h;
++            }
++        }
++    }
++    X(0) = ok;
++}
++
++static void h_eglSwapInterval(CPU* c, void* data) {
++    (void)data;
++    if (!host_load() || !hg.eglSwapInterval) { X(0) = HEGL_TRUE; return; }
++    X(0) = hg.eglSwapInterval((HEGLDisplay)(uintptr_t)X(0), (HEGLint)X(1));
++}
++
++static void h_eglWaitGL(CPU* c, void* data) {
++    (void)data;
++    if (!host_load() || !hg.eglWaitGL) { X(0) = HEGL_TRUE; return; }
++    X(0) = hg.eglWaitGL();
++}
++
++static void h_eglWaitClient(CPU* c, void* data) {
++    (void)data;
++    if (!host_load() || !hg.eglWaitClient) { X(0) = HEGL_TRUE; return; }
++    X(0) = hg.eglWaitClient();
++}
++
++static void h_eglWaitNative(CPU* c, void* data) {
++    (void)data;
++    if (!host_load() || !hg.eglWaitNative) { X(0) = HEGL_TRUE; return; }
++    X(0) = hg.eglWaitNative((HEGLint)X(0));
++}
++
++static void h_eglReleaseThread(CPU* c, void* data) {
++    (void)data;
++    t_draw_surface = NULL;
++    t_read_surface = NULL;
++    if (!host_load() || !hg.eglReleaseThread) { X(0) = HEGL_TRUE; return; }
++    X(0) = hg.eglReleaseThread();
++}
++
++static void h_eglTrueStub(CPU* c, void* data) {
++    (void)data;
++    X(0) = HEGL_TRUE;
++}
++
++static void h_eglGetProcAddress(CPU* c, void* data) {
++    (void)data;
++    const char* name = STR(0);
++    if (!name || !name[0]) { X(0) = 0; return; }
++    if (!strncmp(name, "gl", 2) || !strncmp(name, "egl", 3)) {
++        X(0) = hle_host_gles_symbol(name);
++        return;
++    }
++    X(0) = 0;
++}
++
++/* ---- Special GLES handlers ---- */
++
++/* Stub out debug callbacks: host Mesa cannot call an AArch64 guest function pointer directly */
++static void h_glDebugMessageCallback(CPU* c, void* data) {
++    (void)c;
++    (void)data;
++}
++
++/* glCopyImageSubData has 15 integer parameters (x0..x7 + 7 stack slots on AArch64) */
++typedef void (*CallWide15)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
++                           uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
++
++static void h_glCopyImageSubData(CPU* c, void* data) {
++    void* fn = data;
++    if (!fn) return;
++    uint64_t s[7];
++    memcpy(s, (const void*)(uintptr_t)c->x[31], sizeof s);
++    ((CallWide15)fn)(X(0), X(1), X(2), X(3), X(4), X(5), X(6), X(7),
++                     s[0], s[1], s[2], s[3], s[4], s[5], s[6]);
++}
++
++/* Generic passthrough for all other gl* and egl* functions (up to 12 integer + 8 float args) */
++static void h_generic_call(CPU* c, void* data) {
++    hle_call_wide(c, data, 'I', NULL);
++}
++
++/* ---- Static table of special EGL & GLES handlers ---- */
++
++static const HleSymbol special_syms[] = {
++    {"eglGetDisplay", h_eglGetDisplay, NULL},
++    {"eglGetPlatformDisplay", h_eglGetDisplay, NULL},
++    {"eglGetPlatformDisplayEXT", h_eglGetDisplay, NULL},
++    {"eglInitialize", h_eglInitialize, NULL},
++    {"eglTerminate", h_eglTerminate, NULL},
++    {"eglQueryString", h_eglQueryString, NULL},
++    {"eglGetProcAddress", h_eglGetProcAddress, NULL},
++    {"eglGetError", h_eglGetError, NULL},
++    {"eglBindAPI", h_eglBindAPI, NULL},
++    {"eglQueryAPI", h_eglQueryAPI, NULL},
++    {"eglChooseConfig", h_eglChooseConfig, NULL},
++    {"eglGetConfigs", h_eglGetConfigs, NULL},
++    {"eglGetConfigAttrib", h_eglGetConfigAttrib, NULL},
++    {"eglCreateContext", h_eglCreateContext, NULL},
++    {"eglDestroyContext", h_eglDestroyContext, NULL},
++    {"eglQueryContext", h_eglQueryContext, NULL},
++    {"eglCreateWindowSurface", h_eglCreateWindowSurface, NULL},
++    {"eglCreatePbufferSurface", h_eglCreatePbufferSurface, NULL},
++    {"eglDestroySurface", h_eglDestroySurface, NULL},
++    {"eglQuerySurface", h_eglQuerySurface, NULL},
++    {"eglSurfaceAttrib", h_eglSurfaceAttrib, NULL},
++    {"eglMakeCurrent", h_eglMakeCurrent, NULL},
++    {"eglGetCurrentContext", h_eglGetCurrentContext, NULL},
++    {"eglGetCurrentDisplay", h_eglGetCurrentDisplay, NULL},
++    {"eglGetCurrentSurface", h_eglGetCurrentSurface, NULL},
++    {"eglSwapBuffers", h_eglSwapBuffers, NULL},
++    {"eglSwapBuffersWithDamageKHR", h_eglSwapBuffers, NULL},
++    {"eglSwapBuffersWithDamageEXT", h_eglSwapBuffers, NULL},
++    {"eglSwapInterval", h_eglSwapInterval, NULL},
++    {"eglWaitGL", h_eglWaitGL, NULL},
++    {"eglWaitClient", h_eglWaitClient, NULL},
++    {"eglWaitNative", h_eglWaitNative, NULL},
++    {"eglReleaseThread", h_eglReleaseThread, NULL},
++    {"eglPresentationTimeANDROID", h_eglTrueStub, NULL},
++    {"glDebugMessageCallback", h_glDebugMessageCallback, NULL},
++    {"glDebugMessageCallbackKHR", h_glDebugMessageCallback, NULL},
++};
++
++/* ---- Dynamic symbol cache ---- */
++
++typedef struct {
++    char* name;
++    HleSymbol sym;
++    uint64_t export_addr;
++} DynSym;
++
++static struct {
++    pthread_mutex_t lock;
++    DynSym** items;
++    size_t count;
++    size_t cap;
++} g_dyn = {.lock = PTHREAD_MUTEX_INITIALIZER};
++
++static bool is_gl_name(const char* name) {
++    return name && name[0] == 'g' && name[1] == 'l' && name[2] >= 'A' && name[2] <= 'Z';
++}
++
++static bool is_egl_name(const char* name) {
++    return name && name[0] == 'e' && name[1] == 'g' && name[2] == 'l' && name[3] >= 'A' && name[3] <= 'Z';
++}
++
++static void* resolve_host_fn(const char* name) {
++    if (!host_load()) return NULL;
++    void* fn = NULL;
++    if (is_gl_name(name)) {
++        fn = load_sym(hg.lib_gles, name);
++        if (!fn && hg.eglGetProcAddress) fn = hg.eglGetProcAddress(name);
++    } else if (is_egl_name(name)) {
++        /* Do not expose Android-only EGL extension entry points that Mesa does not have */
++        if (strstr(name, "ANDROID")) return NULL;
++        fn = load_sym(hg.lib_egl, name);
++        if (!fn && hg.eglGetProcAddress) fn = hg.eglGetProcAddress(name);
++    }
++    return fn;
++}
++
++static DynSym* lookup_or_add(const char* name) {
++    if (!is_gl_name(name) && !is_egl_name(name)) return NULL;
++
++    pthread_mutex_lock(&g_dyn.lock);
++    for (size_t i = 0; i < g_dyn.count; ++i) {
++        if (strcmp(g_dyn.items[i]->name, name) == 0) {
++            DynSym* found = g_dyn.items[i];
++            pthread_mutex_unlock(&g_dyn.lock);
++            return found;
++        }
++    }
++
++    BridgeHandler handler = NULL;
++    void* data = NULL;
++
++    for (size_t i = 0; i < sizeof special_syms / sizeof *special_syms; ++i) {
++        if (strcmp(special_syms[i].name, name) == 0) {
++            handler = special_syms[i].handler;
++            data = special_syms[i].data;
++            break;
++        }
++    }
++
++    if (!handler) {
++        void* fn = resolve_host_fn(name);
++        if (!fn) {
++            pthread_mutex_unlock(&g_dyn.lock);
++            return NULL;
++        }
++        if (strcmp(name, "glCopyImageSubData") == 0 ||
++            strcmp(name, "glCopyImageSubDataOES") == 0 ||
++            strcmp(name, "glCopyImageSubDataEXT") == 0) {
++            handler = h_glCopyImageSubData;
++            data = fn;
++        } else {
++            handler = h_generic_call;
++            data = fn;
++        }
++    }
++
++    if (g_dyn.count == g_dyn.cap) {
++        size_t next = g_dyn.cap ? g_dyn.cap * 2 : 256;
++        g_dyn.items = snx_realloc(g_dyn.items, next * sizeof *g_dyn.items);
++        g_dyn.cap = next;
++    }
++
++    size_t len = strlen(name) + 1;
++    char* copy = snx_alloc(len);
++    memcpy(copy, name, len);
++    DynSym* item = snx_alloc(sizeof *item);
++    item->name = copy;
++    item->sym = (HleSymbol){copy, handler, data};
++    item->export_addr = bridge_export(copy, handler, data);
++    g_dyn.items[g_dyn.count++] = item;
++    pthread_mutex_unlock(&g_dyn.lock);
++    return item;
++}
++
++uint64_t hle_host_gles_symbol(const char* name) {
++    DynSym* item = lookup_or_add(name);
++    return item ? item->export_addr : 0;
++}
++
++const HleSymbol* hle_host_gles_find(const char* name) {
++    DynSym* item = lookup_or_add(name);
++    return item ? &item->sym : NULL;
++}
++
++#endif /* __linux__ */
+diff --git a/src/android/bridge/hle_host_gles.h b/src/android/bridge/hle_host_gles.h
+new file mode 100644
+index 0000000..caea56d
+--- /dev/null
++++ b/src/android/bridge/hle_host_gles.h
+@@ -0,0 +1,32 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   Copyright 2026 the ScarletNX contributors */
++#ifndef SNX_ANDROID_HLE_HOST_GLES_H
++#define SNX_ANDROID_HLE_HOST_GLES_H
++#include "android/bridge/hle.h"
++#include "android/bridge/hle_vulkan.h"
++#include <stdbool.h>
++#include <stdint.h>
++
++/* Host Mesa / native EGL + GLES passthrough backend (opt-in via SNX_GLES_BACKEND=host).
++   Bypasses ScarletNX's GLES-over-Vulkan translation layer on Linux by forwarding guest
++   libEGL / libGLESv2 / libGLESv3 calls directly to the host's libEGL.so.1 and libGLESv2.so.2. */
++
++/* Whether SNX_GLES_BACKEND=host is active for this process. */
++bool hle_host_gles_enabled(void);
++
++/* Window host callbacks from hwui/render.c (same interface as hle_vulkan_set_host). */
++void hle_host_gles_set_host(const HleWindowHost* host);
++
++/* Screenshot options (--shot / --shot-frame) for host GLES presents. */
++void hle_host_gles_set_shot(const char* path, const char* frames);
++
++/* Number of eglSwapBuffers presents completed on the host GLES path. */
++uint64_t hle_host_gles_presents(void);
++
++/* Resolve an egl* or gl* symbol to a guest-callable bridge export address, or 0 if unknown. */
++uint64_t hle_host_gles_symbol(const char* name);
++
++/* Resolve an egl* or gl* symbol to its HleSymbol entry (for arm32_shim / Java Gles.call). */
++const HleSymbol* hle_host_gles_find(const char* name);
++
++#endif
 diff --git a/src/android/bridge/hle_libc.c b/src/android/bridge/hle_libc.c
 index d894651..9f789f3 100644
 --- a/src/android/bridge/hle_libc.c
@@ -2000,10 +3142,18 @@ index 611e573..457a8c3 100644
              java.util.List<android.graphics.Bitmap> bitmaps = frame.bitmaps();
              int n = bitmaps.size();
 diff --git a/src/android/hwui/render.c b/src/android/hwui/render.c
-index 67a70dd..acc568e 100644
+index 67a70dd..9cbaa02 100644
 --- a/src/android/hwui/render.c
 +++ b/src/android/hwui/render.c
-@@ -2094,6 +2094,108 @@ static void render(void) {
+@@ -12,6 +12,7 @@
+ #include "android/hwui/render.h"
+ #include "common/utilities/common.h"
+ #include "android/bridge/hle.h"
++#include "android/bridge/hle_host_gles.h"
+ #include "android/bridge/hle_vulkan.h"
+ #include "android/hwui/draw_frag_spv.h"
+ #include "android/hwui/draw_vert_spv.h"
+@@ -2094,6 +2095,108 @@ static void render(void) {
  
  /* ---- the natives of snx.android.ui.Window ---- */
  
@@ -2112,7 +3262,7 @@ index 67a70dd..acc568e 100644
  static jboolean JNICALL native_open(JNIEnv* env, jclass unused, jint width, jint height, jstring title) {
      (void)unused;
      if (r.up) return JNI_TRUE;
-@@ -2250,11 +2352,20 @@ static void JNICALL native_present(JNIEnv* env, jclass unused, jint width, jint
+@@ -2250,11 +2353,20 @@ static void JNICALL native_present(JNIEnv* env, jclass unused, jint width, jint
     unused), the count of them. Kinds: 1 a pointer, 2 a key, 3 a size, 4 the window closed */
  static jint JNICALL native_poll(JNIEnv* env, jclass unused, jfloatArray out) {
      (void)unused;
@@ -2133,7 +3283,7 @@ index 67a70dd..acc568e 100644
      SDL_Event e;
      while (n < room && SDL_PollEvent(&e)) {
          jfloat* v = events + 8 * n;
-@@ -2264,13 +2375,31 @@ static jint JNICALL native_poll(JNIEnv* env, jclass unused, jfloatArray out) {
+@@ -2264,13 +2376,31 @@ static jint JNICALL native_poll(JNIEnv* env, jclass unused, jfloatArray out) {
          case SDL_EVENT_MOUSE_BUTTON_UP:
              if (e.button.button != SDL_BUTTON_LEFT) continue;
              v[0] = 1, v[1] = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? 0 : 1;
@@ -2167,7 +3317,7 @@ index 67a70dd..acc568e 100644
          case SDL_EVENT_KEY_UP:
              v[0] = 2, v[1] = e.type == SDL_EVENT_KEY_DOWN ? 0 : 1;
              v[4] = (jfloat)e.key.key, v[5] = (jfloat)e.key.mod;
-@@ -2292,7 +2421,22 @@ static jint JNICALL native_poll(JNIEnv* env, jclass unused, jfloatArray out) {
+@@ -2292,7 +2422,22 @@ static jint JNICALL native_poll(JNIEnv* env, jclass unused, jfloatArray out) {
              }
              continue;
          }
@@ -2190,6 +3340,15 @@ index 67a70dd..acc568e 100644
              v[0] = 3, v[2] = (jfloat)e.window.data1, v[3] = (jfloat)e.window.data2;
              break;
          case SDL_EVENT_QUIT:
+@@ -2320,7 +2465,7 @@ static jboolean JNICALL native_has_window(JNIEnv* env, jclass unused) {
+ /* Window.nativeAppPresents: the presents of the app's own surface so far (its GLES or Vulkan swapchain's) */
+ static jlong JNICALL native_app_presents(JNIEnv* env, jclass unused) {
+     (void)env, (void)unused;
+-    return (jlong)hle_vulkan_presents();
++    return (jlong)(hle_vulkan_presents() + hle_host_gles_presents());
+ }
+ 
+ bool android_render_register(JNIEnv* env) {
 diff --git a/src/android/hwui/render.h b/src/android/hwui/render.h
 index e28a682..e97a0c0 100644
 --- a/src/android/hwui/render.h
@@ -2706,10 +3865,16 @@ index 0000000..b0c6c72
 +int android_jni_fake_run(const char* argv0, const AndroidInstall* install, int win_w, int win_h, bool headless);
 +#endif
 diff --git a/src/android/runtime/main.c b/src/android/runtime/main.c
-index 3157278..1109a33 100644
+index 3157278..b651b9d 100644
 --- a/src/android/runtime/main.c
 +++ b/src/android/runtime/main.c
-@@ -6,6 +6,7 @@
+@@ -1,11 +1,13 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later
+    Copyright 2026 the ScarletNX contributors */
+ #include "android/bridge/bridge.h"
++#include "android/bridge/hle_host_gles.h"
+ #include "android/bridge/hle_proc.h"
+ #include "android/bridge/hle_vulkan.h"
  #include "android/bridge/linker.h"
  #include "android/bridge/hle_signal.h"
  #include "android/runtime/audio.h"
@@ -2717,7 +3882,7 @@ index 3157278..1109a33 100644
  #include "android/runtime/main.h"
  #include "android/dex/translate.h"
  #include "android/res/asset_jni.h"
-@@ -22,10 +23,12 @@
+@@ -22,10 +24,12 @@
  #include "android/runtime/fds.h"
  #include "android/runtime/install.h"
  #include "android/runtime/jvm.h"
@@ -2730,7 +3895,7 @@ index 3157278..1109a33 100644
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
-@@ -206,7 +209,7 @@ static void run_app(Run* run) {
+@@ -206,7 +210,7 @@ static void run_app(Run* run) {
      if (!android_app_register(env) || !android_xml_register(env) || !android_assets_register(env) ||
          !android_sqlite_register(env) || !android_text_register(env) || !android_image_register(env) ||
          !android_render_register(env) || !android_bridge_register(env) || !android_egl_register(env) ||
@@ -2739,7 +3904,14 @@ index 3157278..1109a33 100644
          return;
      jclass main_class = (*env)->FindClass(env, "snx/android/Main");
      jmethodID main = main_class ? (*env)->GetStaticMethodID(env, main_class, "main", "([Ljava/lang/String;)V") : NULL;
-@@ -291,6 +294,32 @@ static int run_apk(const char* argv0, const char* apk, const char* framework, ch
+@@ -285,12 +289,39 @@ static int run_apk(const char* argv0, const char* apk, const char* framework, ch
+     hle_proc_set_app(install.package);
+     hle_android_set_assets(android_app_assets());
+     hle_vulkan_set_host(android_render_host());
++    hle_host_gles_set_host(android_render_host());
+     if (!android_app_open(&install, error, sizeof error)) {
+         fprintf(stderr, "scarletnx-android: %s\n", error);
+         android_app_close();
          android_install_free(&install);
          return 1;
      }
@@ -2772,7 +3944,7 @@ index 3157278..1109a33 100644
      char* jar = framework_jar(argv0, framework);
      if (!jar || !snx_is_file(jar)) {
          fprintf(stderr, "scarletnx-android: no framework jar at %s\n", jar ? jar : "(none)");
-@@ -309,24 +338,58 @@ static int run_apk(const char* argv0, const char* apk, const char* framework, ch
+@@ -309,24 +340,58 @@ static int run_apk(const char* argv0, const char* apk, const char* framework, ch
      fprintf(stderr, "scarletnx-android: the network is %s (the Network setting)\n", online ? "on" : "off");
      char* data_option = snx_format("-Dsnx.android.data=%s", install.data_dir);
      char* network_option = snx_format("-Dsnx.android.network=%d", online ? 1 : 0);
@@ -2837,7 +4009,7 @@ index 3157278..1109a33 100644
  #ifdef _WIN32
      HANDLE thread = CreateThread(NULL, 16u << 20, run_thread, &run, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
      if (thread) {
-@@ -345,6 +408,8 @@ static int run_apk(const char* argv0, const char* apk, const char* framework, ch
+@@ -345,6 +410,8 @@ static int run_apk(const char* argv0, const char* apk, const char* framework, ch
      free(fonts_option);
      free(data_option);
      free(network_option);
@@ -2846,7 +4018,7 @@ index 3157278..1109a33 100644
      free(jar);
      android_app_close();
      android_install_free(&install);
-@@ -505,6 +570,10 @@ int snx_android_main(int argc, char** argv) {
+@@ -505,6 +572,10 @@ int snx_android_main(int argc, char** argv) {
              bridge_set_keep_ir(value);
              continue;
          }
@@ -2857,6 +4029,14 @@ index 3157278..1109a33 100644
          if (!strcmp(argv[i], "--jit-verbose")) {
              bridge_set_verbose(true);
              continue;
+@@ -554,6 +625,7 @@ int snx_android_main(int argc, char** argv) {
+         android_render_set_options(headless, shot, shot_frames);
+         android_audio_set_headless(headless);
+         hle_vulkan_set_shot(shot, shot_frames);
++        hle_host_gles_set_shot(shot, shot_frames);
+         status = translate ? translate_apk(apk, translate) : run_apk(argv[0], apk, framework, options, option_count);
+     }
+     free_options(options, owned, owned_count);
 diff --git a/src/android/runtime/mediacodec_jni.c b/src/android/runtime/mediacodec_jni.c
 new file mode 100644
 index 0000000..42a2ce8
