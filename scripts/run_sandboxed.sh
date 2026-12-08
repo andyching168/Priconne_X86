@@ -105,6 +105,15 @@ fi
 if [ -n "${SNX_JNI_FAKE_DEBUG:-}" ]; then
     EXTRA_ARGS+=(--setenv SNX_JNI_FAKE_DEBUG "$SNX_JNI_FAKE_DEBUG")
 fi
+if [ -n "${SNX_GLES_BACKEND:-}" ]; then
+    EXTRA_ARGS+=(--setenv SNX_GLES_BACKEND "$SNX_GLES_BACKEND")
+fi
+if [ -n "${SNX_HOST_GLES_DEBUG:-}" ]; then
+    EXTRA_ARGS+=(--setenv SNX_HOST_GLES_DEBUG "$SNX_HOST_GLES_DEBUG")
+fi
+if [ -n "${MALLOC_CONF:-}" ]; then
+    EXTRA_ARGS+=(--setenv MALLOC_CONF "$MALLOC_CONF")
+fi
 
 # Start host-side WebKitGTK 6.0 helper for interactive windowed runs (skipped in --headless)
 WV_PID=""
